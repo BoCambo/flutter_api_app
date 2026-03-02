@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "664926907382",
+    "project_id": "advisor-backend",
+    "storage_bucket": "advisor-backend.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:664926907382:android:147cb662d3b4aafbbd35d7",
+        "android_client_info": {
+          "package_name": "com.example.flutter_api_app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "664926907382-dmbiat4q3v7e089p214q2e64ctj9aa8s.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD5GzdT1Swy4wd10dE8EMQZ1aWwvGA4fpQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "664926907382-dmbiat4q3v7e089p214q2e64ctj9aa8s.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
