@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'home_screen.dart';
 import 'personal_info.dart';
+import 'notification_screen.dart';
+import 'package:flutter_api_app/screens/forum_screen.dart';
 
 class MainNavScreen extends StatefulWidget {
   @override
@@ -12,10 +14,10 @@ class _MainNavScreenState extends State<MainNavScreen> {
 
   // Danh sách các màn hình
   final List<Widget> _screens = [
-    HomeScreen(),          // Dashboard
-    Center(child: Text("AI Roadmap (Coming Soon)")), // Roadmap
-    Center(child: Text("Course (Coming Soon)")),     // Course
-    Center(child: Text("Forum (Coming Soon)")),      // Forum
+    const HomeScreen(),
+    const ForumScreen(), // <--- THÊM VÀO ĐÂY (Vị trí index 1)
+    const NotificationScreen(),
+    const PersonalInfoScreen(),
   ];
 
   @override
