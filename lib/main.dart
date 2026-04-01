@@ -1,10 +1,11 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'dart:convert';
+import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:webview_flutter/webview_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // Import Firebase
@@ -59,7 +60,7 @@ class AcademicAdvisorApp extends StatelessWidget {
 }
 
 // ==========================================
-// CONSTANTS & CONFIG
+// CONSTANTS & CONFIG (LINK BACKEND RENDER)
 // ==========================================
 class ApiConfig {
   static const String baseUrl = 'https://academic-advisor-backend-j2w8.onrender.com/api/v1';
@@ -69,7 +70,7 @@ class ApiConfig {
 // MODELS
 // ==========================================
 class Student {
-  final int id;
+  int id;
   String studentCode;
   String fullName;
   final String email;
@@ -79,16 +80,32 @@ class Student {
   String role;
   String? avatarPath;
 
+  // CÁC TRƯỜNG THÔNG TIN MỚI DỰA THEO SWAGGER
+  String placeOfBirth;
+  String industry;
+  String trainingLevel;
+  String typeOfTraining;
+  String currentPosition;
+  String startDate;
+  String course;
+
   Student({
     required this.id,
     required this.studentCode,
     required this.fullName,
     required this.email,
     required this.gpa,
-    this.phone = 'Chưa có',
-    this.dob = 'Chưa có',
+    this.phone = 'Chưa cập nhật',
+    this.dob = '2000-01-01',
     this.role = 'Sinh viên',
     this.avatarPath,
+    this.placeOfBirth = 'Chưa cập nhật',
+    this.industry = 'Chưa cập nhật',
+    this.trainingLevel = 'Chưa cập nhật',
+    this.typeOfTraining = 'Chưa cập nhật',
+    this.currentPosition = 'Chưa cập nhật',
+    this.startDate = '2024-01-01',
+    this.course = 'Chưa cập nhật',
   });
 }
 
@@ -101,9 +118,9 @@ class DashboardStats {
 
   factory DashboardStats.fromJson(Map<String, dynamic> json) {
     return DashboardStats(
-      totalCredits: json['totalCredits'] ?? 0,
-      completedCourses: json['completedCourses'] ?? 0,
-      academicStanding: json['academicStanding'] ?? 'N/A',
+      totalCredits: json['totalCreditsEarned'] ?? json['totalCredits'] ?? 0,
+      completedCourses: json['creditsCompleted'] ?? json['completedCourses'] ?? 0,
+      academicStanding: json['academicStanding'] ?? 'Chưa có',
     );
   }
 }
@@ -124,38 +141,113 @@ class AppNotification {
     required this.isRead,
     required this.createdAt,
   });
+
+  factory AppNotification.fromJson(Map<String, dynamic> json) {
+    return AppNotification(
+      id: json['id'] ?? 0,
+      title: json['title'] ?? 'Thông báo',
+      message: json['content'] ?? json['message'] ?? '',
+      type: json['type'] ?? 'INFO',
+      isRead: json['isRead'] ?? json['read'] ?? false,
+      createdAt: json['createdAt'] ?? 'Vừa xong',
+    );
+  }
 }
 
-// Model cho Bài đăng Diễn đàn (Forum)
+class ForumComment {
+  final int id;
+  final int authorId;
+  final String authorName;
+  final String content;
+  final String timeAgo;
+  final String? authorAvatarUrl;
+  final List<ForumComment>? replies;
+
+  ForumComment({
+    required this.id,
+    required this.authorId,
+    required this.authorName,
+    required this.content,
+    required this.timeAgo,
+    this.authorAvatarUrl,
+    this.replies
+  });
+
+  factory ForumComment.fromJson(Map<String, dynamic> json) {
+    List<ForumComment>? parsedReplies;
+    if (json['replies'] != null) {
+      parsedReplies = (json['replies'] as List).map((i) => ForumComment.fromJson(i)).toList();
+    }
+    return ForumComment(
+      id: json['id'] ?? 0,
+      authorId: json['authorId'] ?? 0,
+      authorName: json['authorName'] ?? 'Ẩn danh',
+      content: json['content'] ?? '',
+      timeAgo: json['createdAt'] ?? 'Vừa xong',
+      authorAvatarUrl: json['authorAvatarUrl'],
+      replies: parsedReplies,
+    );
+  }
+}
+
 class ForumPost {
   final String id;
+  final int authorId;
   final String authorName;
-  final String authorEmail; // ĐỂ LỌC TAB MY POSTS
   final String? authorAvatar;
   final String title;
   final String snippet;
-  final String content; // NỘI DUNG CHI TIẾT BÀI VIẾT
+  final String content;
+  final String? imageUrl;
   final String timeAgo;
   final List<String> tags;
-  final int upvotes;
-  final int comments;
+  int upvotes;
+  int comments;
+  bool isLikedLocally;
 
   ForumPost({
-    required this.id, required this.authorName, required this.authorEmail, this.authorAvatar,
-    required this.title, required this.snippet, required this.content, required this.timeAgo,
-    required this.tags, required this.upvotes, required this.comments
+    required this.id, required this.authorId, required this.authorName, this.authorAvatar,
+    required this.title, required this.snippet, required this.content, this.imageUrl,
+    required this.timeAgo, required this.tags, required this.upvotes, required this.comments,
+    this.isLikedLocally = false,
   });
+
+  factory ForumPost.fromJson(Map<String, dynamic> json) {
+    String rawTags = json['tags']?.toString() ?? '';
+    List<String> parsedTags = rawTags.isNotEmpty ? rawTags.split(',').map((e) => e.trim()).toList() : [];
+
+    return ForumPost(
+      id: json['id']?.toString() ?? '',
+      authorId: json['authorId'] ?? 0,
+      authorName: json['authorName'] ?? 'Ẩn danh',
+      authorAvatar: json['authorAvatarUrl'],
+      title: json['title'] ?? '',
+      snippet: json['content'] != null && json['content'].toString().length > 60
+          ? '${json['content'].toString().substring(0, 60)}...'
+          : (json['content'] ?? ''),
+      content: json['content'] ?? '',
+      imageUrl: json['imageUrl'],
+      timeAgo: json['createdAt'] ?? 'Vừa xong',
+      tags: parsedTags,
+      upvotes: json['likesCount'] ?? 0,
+      comments: json['commentsCount'] ?? 0,
+    );
+  }
 }
 
 // ==========================================
-// PROVIDER (FIREBASE AUTH + BE SYNC)
+// PROVIDER (FIREBASE AUTH + BACKEND DB SYNC)
 // ==========================================
 class AuthProvider with ChangeNotifier {
   Student? _student;
   bool _isLoading = false;
 
+  List<AppNotification> _notifications = [];
+
   Student? get student => _student;
   bool get isLoading => _isLoading;
+  List<AppNotification> get notifications => _notifications;
+  int get unreadNotifCount => _notifications.where((n) => !n.isRead).length;
 
   bool get isAuthenticated => FirebaseAuth.instance.currentUser != null;
 
@@ -165,9 +257,46 @@ class AuthProvider with ChangeNotifier {
         fetchPersonalInfo();
       } else {
         _student = null;
+        _notifications = [];
         notifyListeners();
       }
     });
+  }
+
+  Future<int> _findBackendId(String email, String token) async {
+    final prefs = await SharedPreferences.getInstance();
+    int? savedId = prefs.getInt('backend_id_$email');
+    if (savedId != null && savedId > 0) return savedId;
+
+    try {
+      List<Future<int>> tasks = [];
+      for (int i = 1; i <= 50; i++) {
+        tasks.add(() async {
+          try {
+            final res = await http.get(
+              Uri.parse('${ApiConfig.baseUrl}/students/$i/profile'),
+            ).timeout(const Duration(milliseconds: 1500));
+            if (res.statusCode == 200) {
+              final data = jsonDecode(utf8.decode(res.bodyBytes))['result'];
+              if (data != null && data['email'] != null && data['email'].toString().toLowerCase() == email.toLowerCase()) {
+                return data['id'] as int;
+              }
+            }
+          } catch (_) {}
+          return 0;
+        }());
+      }
+
+      List<int> results = await Future.wait(tasks);
+      for (int id in results) {
+        if (id > 0) {
+          await prefs.setInt('backend_id_$email', id);
+          return id;
+        }
+      }
+    } catch (_) {}
+
+    return 0;
   }
 
   Future<void> fetchPersonalInfo() async {
@@ -175,78 +304,243 @@ class AuthProvider with ChangeNotifier {
     if (user == null) return;
 
     String email = user.email ?? "Chưa có";
-    String autoStudentCode = (email != "Chưa có" && email.contains('@')) ? email.split('@')[0] : "Chưa có";
+    String autoStudentCode = (email != "Chưa có" && email.contains('@')) ? email.split('@')[0] : "1";
+    String? token = await user.getIdToken();
 
     final prefs = await SharedPreferences.getInstance();
-    String localPhone = prefs.getString('phone_$email') ?? "Chưa có";
-    String localDob = prefs.getString('dob_$email') ?? "Chưa có";
-    String localName = prefs.getString('name_$email') ?? ((user.displayName == null || user.displayName!.isEmpty) ? "Chưa có" : user.displayName!);
+    int backendId = await _findBackendId(email, token ?? "");
 
+    // Khởi tạo student với dữ liệu local trước
     _student = Student(
-      id: 1,
+      id: backendId,
       studentCode: autoStudentCode,
-      fullName: localName,
+      fullName: prefs.getString('name_$email') ?? user.displayName ?? "Chưa có",
       email: email,
       gpa: 0.0,
-      phone: localPhone,
-      dob: localDob,
+      phone: prefs.getString('phone_$email') ?? "Chưa cập nhật",
+      dob: prefs.getString('dob_$email') ?? "2000-01-01",
       avatarPath: user.photoURL,
+      placeOfBirth: prefs.getString('pob_$email') ?? "Chưa cập nhật",
+      industry: prefs.getString('industry_$email') ?? "IT",
+      trainingLevel: prefs.getString('level_$email') ?? "Đại học",
+      typeOfTraining: prefs.getString('type_$email') ?? "Chính quy",
+      currentPosition: prefs.getString('pos_$email') ?? "Sinh viên",
+      startDate: prefs.getString('start_$email') ?? "2024-01-01",
+      course: prefs.getString('course_$email') ?? "Chưa cập nhật",
     );
     notifyListeners();
 
-    try {
-      String? token = await user.getIdToken();
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/students/profile'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
+    if (backendId == 0) {
+      try {
+        var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/students'));
+        request.headers['Authorization'] = 'Bearer $token';
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes))['data'];
-        if (data != null) {
-          if (data['fullName'] != null && data['fullName'].toString().isNotEmpty) _student!.fullName = data['fullName'];
-          if (data['phone'] != null && data['phone'].toString().isNotEmpty) _student!.phone = data['phone'];
-          if (data['dob'] != null && data['dob'].toString().isNotEmpty) _student!.dob = data['dob'];
-          _student!.gpa = (data['gpa'] ?? 0.0).toDouble();
+        Map<String, dynamic> studentData = {
+          'studentCode': autoStudentCode,
+          'fullName': _student!.fullName,
+          'email': email,
+          'dob': _student!.dob,
+          'phone': _student!.phone,
+          'placeOfBirth': _student!.placeOfBirth,
+          'industry': _student!.industry,
+          'trainingLevel': _student!.trainingLevel,
+          'typeOfTraining': _student!.typeOfTraining,
+          'currentPosition': _student!.currentPosition,
+          'startDate': _student!.startDate,
+          'avatarUrl': ''
+        };
+        request.fields['data'] = jsonEncode(studentData);
+
+        var streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+        var response = await http.Response.fromStream(streamedResponse);
+
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
+          if (data != null && data['id'] != null) {
+            backendId = data['id'];
+            _student!.id = backendId;
+            await prefs.setInt('backend_id_$email', backendId);
+          }
         }
-        notifyListeners();
+      } catch (e) {
+        print("Auto-heal create student error: $e");
       }
-    } catch (e) {
-      print("Chưa đồng bộ được Backend: $e");
+    }
+
+    _fetchNotifications();
+
+    if (backendId > 0) {
+      try {
+        final response = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/students/$backendId/profile'),
+          headers: {'Authorization': 'Bearer $token'},
+        ).timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
+          if (data != null) {
+            _student!.fullName = data['fullName'] ?? _student!.fullName;
+            _student!.phone = data['phone'] ?? _student!.phone;
+            _student!.dob = data['dob'] ?? _student!.dob;
+            _student!.studentCode = data['studentCode'] ?? _student!.studentCode;
+            _student!.placeOfBirth = data['placeOfBirth'] ?? _student!.placeOfBirth;
+            _student!.industry = data['industry'] ?? _student!.industry;
+            _student!.trainingLevel = data['trainingLevel'] ?? _student!.trainingLevel;
+            _student!.typeOfTraining = data['typeOfTraining'] ?? _student!.typeOfTraining;
+            _student!.currentPosition = data['currentPosition'] ?? _student!.currentPosition;
+            _student!.startDate = data['startDate'] ?? _student!.startDate;
+            _student!.course = data['course'] ?? _student!.course;
+            _student!.avatarPath = data['avatarUrl'] ?? user.photoURL;
+
+            await prefs.setString('name_$email', _student!.fullName);
+          }
+          notifyListeners();
+        }
+      } catch (e) {
+        print("Lỗi kết nối BE Profile: $e");
+      }
     }
   }
 
-  Future<void> updateStudentInfo(String name, String phone, String dob, String? avatarPath) async {
+  Future<void> _fetchNotifications() async {
     if (_student == null) return;
 
-    User? user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
+    List<AppNotification> fetchedNotifs = [];
 
-    _student!.fullName = name;
-    _student!.phone = phone;
-    _student!.dob = dob;
-    _student!.avatarPath = avatarPath;
+    if (_student!.id > 0) {
+      try {
+        User? user = FirebaseAuth.instance.currentUser;
+        String? token = await user?.getIdToken();
+        final response = await http.get(
+            Uri.parse('${ApiConfig.baseUrl}/notifications/${_student!.id}'),
+            headers: {'Authorization': 'Bearer $token'}
+        ).timeout(const Duration(seconds: 10));
+
+        if (response.statusCode == 200) {
+          final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result'] ?? [];
+          fetchedNotifs = data.map((json) => AppNotification.fromJson(json)).toList();
+        }
+      } catch (e) {
+        print("Lỗi kéo Notification: $e");
+      }
+    }
+
+    _notifications = fetchedNotifs.map((notif) {
+      if (readIds.contains(notif.id.toString())) notif.isRead = true;
+      return notif;
+    }).toList();
+
+    notifyListeners();
+  }
+
+  void markNotificationAsRead(int notifId) async {
+    final index = _notifications.indexWhere((n) => n.id == notifId);
+    if (index != -1 && !_notifications[index].isRead) {
+      _notifications[index].isRead = true;
+      notifyListeners();
+
+      if (_student != null) {
+        final prefs = await SharedPreferences.getInstance();
+        List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
+        if (!readIds.contains(notifId.toString())) {
+          readIds.add(notifId.toString());
+          await prefs.setStringList('read_notifs_${_student!.email}', readIds);
+        }
+      }
+    }
+  }
+
+  void markAllNotificationsAsRead() async {
+    if (_student == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
+
+    for (var notif in _notifications) {
+      notif.isRead = true;
+      if (!readIds.contains(notif.id.toString())) {
+        readIds.add(notif.id.toString());
+      }
+    }
+    await prefs.setStringList('read_notifs_${_student!.email}', readIds);
+    notifyListeners();
+  }
+
+  // HÀM UPDATE PROFILE ĐÃ THÊM ĐẦY ĐỦ CÁC TRƯỜNG THEO SWAGGER
+  Future<String?> updateStudentInfo(Map<String, String> data, String? avatarPath) async {
+    if (_student == null) return "Chưa tải xong dữ liệu";
+
+    User? user = FirebaseAuth.instance.currentUser;
+    if (user == null) return "Chưa đăng nhập";
+
+    _student!.fullName = data['fullName'] ?? _student!.fullName;
+    _student!.phone = data['phone'] ?? _student!.phone;
+    _student!.dob = data['dob'] ?? _student!.dob;
+    _student!.placeOfBirth = data['placeOfBirth'] ?? _student!.placeOfBirth;
+    _student!.course = data['course'] ?? _student!.course;
+    _student!.trainingLevel = data['trainingLevel'] ?? _student!.trainingLevel;
+    _student!.industry = data['industry'] ?? _student!.industry;
+    _student!.typeOfTraining = data['typeOfTraining'] ?? _student!.typeOfTraining;
+    _student!.currentPosition = data['currentPosition'] ?? _student!.currentPosition;
+    _student!.startDate = data['startDate'] ?? _student!.startDate;
+    _student!.avatarPath = avatarPath ?? _student!.avatarPath;
+
+    if (_student!.fullName.isNotEmpty) await user.updateDisplayName(_student!.fullName);
+    if (avatarPath != null && avatarPath.isNotEmpty) await user.updatePhotoURL(avatarPath);
 
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('name_${user.email}', name);
-    await prefs.setString('phone_${user.email}', phone);
-    await prefs.setString('dob_${user.email}', dob);
+    await prefs.setString('name_${user.email}', _student!.fullName);
+    await prefs.setString('phone_${user.email}', _student!.phone);
+    await prefs.setString('dob_${user.email}', _student!.dob);
+    await prefs.setString('pob_${user.email}', _student!.placeOfBirth);
+    await prefs.setString('course_${user.email}', _student!.course);
 
-    if (name != 'Chưa có' && name.isNotEmpty) await user.updateDisplayName(name);
-    if (avatarPath != null && avatarPath.isNotEmpty) await user.updatePhotoURL(avatarPath);
+    notifyListeners();
+
+    if (_student!.id == 0) return "Lỗi: ID Sinh viên chưa được đồng bộ với Backend!";
 
     try {
       String? token = await user.getIdToken();
-      await http.put(
-          Uri.parse('${ApiConfig.baseUrl}/students/profile'),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-          body: jsonEncode({'fullName': name, 'phone': phone, 'dob': dob, 'studentCode': _student!.studentCode})
-      );
-    } catch (e) {
-      print("Lỗi lưu Database: $e");
-    }
+      Map<String, dynamic> bodyMap = {
+        'fullName': _student!.fullName,
+        'email': _student!.email,
+        'studentCode': _student!.studentCode,
+        'phone': _student!.phone == 'Chưa cập nhật' ? '' : _student!.phone,
+        'placeOfBirth': _student!.placeOfBirth,
+        'industry': _student!.industry,
+        'trainingLevel': _student!.trainingLevel,
+        'typeOfTraining': _student!.typeOfTraining,
+        'currentPosition': _student!.currentPosition,
+        'avatarUrl': _student!.avatarPath ?? '',
+      };
 
-    notifyListeners();
+      if (_student!.dob.contains(RegExp(r'\d{4}-\d{2}-\d{2}'))) {
+        bodyMap['dob'] = _student!.dob;
+      } else {
+        bodyMap['dob'] = "2000-01-01";
+      }
+
+      if (_student!.startDate.contains(RegExp(r'\d{4}-\d{2}-\d{2}'))) {
+        bodyMap['startDate'] = _student!.startDate;
+      } else {
+        bodyMap['startDate'] = "2024-01-01";
+      }
+
+      final response = await http.put(
+          Uri.parse('${ApiConfig.baseUrl}/students/${_student!.id}'),
+          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode(bodyMap)
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return null;
+      } else {
+        return "Cập nhật thất bại (Lỗi BE ${response.statusCode}: ${response.body})";
+      }
+    } catch (e) {
+      return "Đã lưu vào máy! (Lỗi kết nối mạng)";
+    }
   }
 
   Future<String?> login(String email, String password) async {
@@ -276,8 +570,57 @@ class AuthProvider with ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
+      String todayDate = DateTime.now().toIso8601String().split('T')[0]; // LẤY NGÀY HIỆN TẠI
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('name_${email.trim()}', fullName);
+      await prefs.setString('phone_${email.trim()}', 'Chưa cập nhật');
+      await prefs.setString('dob_${email.trim()}', '2000-01-01');
+      await prefs.setString('start_${email.trim()}', todayDate);
+
       UserCredential userCredential = await FirebaseAuth.instance.createUserWithEmailAndPassword(email: email.trim(), password: password.trim());
       await userCredential.user?.updateDisplayName(fullName);
+
+      String autoCode = email.contains('@') ? email.split('@')[0] : "00000000";
+      if (int.tryParse(autoCode) == null) {
+        autoCode = DateTime.now().millisecondsSinceEpoch.toString().substring(5);
+      }
+
+      String? token = await userCredential.user?.getIdToken();
+
+      try {
+        var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/students'));
+        request.headers['Authorization'] = 'Bearer ${token ?? ''}';
+
+        Map<String, dynamic> studentData = {
+          'studentCode': autoCode,
+          'fullName': fullName,
+          'email': email,
+          'dob': '2000-01-01',
+          'phone': 'Chưa có',
+          'placeOfBirth': 'Chưa có',
+          'industry': 'Công nghệ thông tin',
+          'trainingLevel': 'Đại học',
+          'typeOfTraining': 'Chính quy',
+          'currentPosition': 'Sinh viên',
+          'startDate': todayDate,
+          'avatarUrl': ''
+        };
+
+        request.fields['data'] = jsonEncode(studentData);
+
+        var streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+        var response = await http.Response.fromStream(streamedResponse);
+
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
+          if (data != null && data['id'] != null) {
+            await prefs.setInt('backend_id_$email', data['id']);
+          }
+        }
+      } catch (e) {
+        print("Lỗi kết nối mạng lúc Đăng ký: $e");
+      }
 
       _isLoading = false;
       notifyListeners();
@@ -285,13 +628,13 @@ class AuthProvider with ChangeNotifier {
     } on FirebaseAuthException catch (e) {
       _isLoading = false;
       notifyListeners();
-      if (e.code == 'weak-password') return 'Mật khẩu quá yếu (cần tối thiểu 6 ký tự).';
+      if (e.code == 'weak-password') return 'Mật khẩu quá yếu.';
       if (e.code == 'email-already-in-use') return 'Email này đã được sử dụng.';
-      return 'Lỗi đăng ký: ${e.message}';
+      return 'Lỗi đăng ký Firebase: ${e.message}';
     } catch (e) {
       _isLoading = false;
       notifyListeners();
-      return 'Lỗi không xác định.';
+      return null;
     }
   }
 
@@ -317,7 +660,6 @@ class AuthProvider with ChangeNotifier {
 // SCREENS
 // ==========================================
 
-// 1. Splash Screen
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -334,14 +676,14 @@ class _SplashScreenState extends State<SplashScreen> {
 
   void _checkLogin() async {
     final auth = Provider.of<AuthProvider>(context, listen: false);
-
-    // YÊU CẦU: LUÔN ÉP ĐĂNG XUẤT ĐỂ BẮT ĐẦU TỪ MÀN HÌNH LOGIN ĐỂ TEST
-    await auth.logout();
-
-    await Future.delayed(const Duration(milliseconds: 1000));
+    await Future.delayed(const Duration(milliseconds: 1500));
     if (!mounted) return;
 
-    Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+    if (auth.isAuthenticated) {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const MainNavScreen()));
+    } else {
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+    }
   }
 
   @override
@@ -375,7 +717,6 @@ Widget figmaTextField(String label, TextEditingController controller, {bool isPa
   );
 }
 
-// 2. Login Screen
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -459,7 +800,6 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-// 3. Register Screen
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
 
@@ -483,7 +823,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     if (!mounted) return;
     if (error == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đăng ký thành công! Đang đăng nhập...'), backgroundColor: Colors.green));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đăng ký thành công! Đang lấy dữ liệu Backend...'), backgroundColor: Colors.green));
       Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const MainNavScreen()), (route) => false);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.red));
@@ -526,7 +866,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }
 }
 
-// 4. Forgot Password Screen
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
 
@@ -582,9 +921,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 }
 
-// ==========================================
-// THIẾT KẾ APPBAR CHUẨN DÙNG CHUNG
-// ==========================================
 class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   const CustomAppBar({super.key});
 
@@ -619,9 +955,33 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
         ],
       ),
       actions: [
-        IconButton(
-            icon: const Icon(Icons.notifications_none, size: 28, color: Colors.black87),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationScreen()))
+        Consumer<AuthProvider>(
+            builder: (context, auth, child) {
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  IconButton(
+                      icon: const Icon(Icons.notifications_none, size: 28, color: Colors.black87),
+                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationScreen()))
+                  ),
+                  if (auth.unreadNotifCount > 0)
+                    Positioned(
+                      right: 8,
+                      top: 12,
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                        constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                        child: Text(
+                          '${auth.unreadNotifCount}',
+                          style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                ],
+              );
+            }
         ),
         IconButton(
             icon: const Icon(Icons.logout, size: 26, color: Colors.redAccent),
@@ -636,7 +996,6 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   Size get preferredSize => const Size.fromHeight(65);
 }
 
-// 5. Main Navigation
 class MainNavScreen extends StatefulWidget {
   const MainNavScreen({super.key});
 
@@ -690,7 +1049,6 @@ class _MainNavScreenState extends State<MainNavScreen> {
   }
 }
 
-// 6. Home Screen
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -701,35 +1059,41 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   DashboardStats? _stats;
   bool _isLoading = true;
+  String _errorMsg = "";
 
   @override
   void initState() {
     super.initState();
-    _fetchDashboardData();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetchDashboardData());
   }
 
   void _fetchDashboardData() async {
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    if (studentId == 0) {
+      if (mounted) setState(() {
+        _errorMsg = "Lỗi lấy dữ liệu Tiến độ: Chưa đồng bộ được ID từ Backend.";
+        _isLoading = false;
+      });
+      return;
+    }
+
     try {
-      User? user = FirebaseAuth.instance.currentUser;
-      String? token = await user?.getIdToken();
       final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/academic/dashboard'),
-        headers: {'Authorization': 'Bearer $token'},
-      );
+        Uri.parse('${ApiConfig.baseUrl}/academic/$studentId/progress'),
+      ).timeout(const Duration(seconds: 10));
+
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
-        if (mounted) setState(() { _stats = DashboardStats.fromJson(data['data']); _isLoading = false; });
+        if (mounted) setState(() { _stats = DashboardStats.fromJson(data['result']); _isLoading = false; });
       } else {
-        _loadFakeDashboard();
+        if (mounted) setState(() {
+          _stats = DashboardStats(totalCredits: 0, completedCourses: 0, academicStanding: "Tân sinh viên");
+          _isLoading = false;
+        });
       }
     } catch (e) {
-      _loadFakeDashboard();
+      if (mounted) setState(() { _errorMsg = "Mất kết nối mạng hoặc Backend lỗi."; _isLoading = false; });
     }
-  }
-
-  void _loadFakeDashboard() async {
-    await Future.delayed(const Duration(milliseconds: 500));
-    if (mounted) setState(() { _stats = DashboardStats(totalCredits: 80, completedCourses: 80, academicStanding: "Khá"); _isLoading = false; });
   }
 
   @override
@@ -745,6 +1109,8 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFF0054A6)))
+          : _errorMsg.isNotEmpty
+          ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(_errorMsg, style: const TextStyle(color: Colors.red, fontSize: 16), textAlign: TextAlign.center)))
           : ListView(
         padding: const EdgeInsets.all(24),
         children: [
@@ -761,9 +1127,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    _buildStatNumber('${_stats?.totalCredits ?? 80}', 'Total Credits', const Color(0xFF0054A6)),
+                    _buildStatNumber('${_stats?.totalCredits ?? 0}', 'Total Credits', const Color(0xFF0054A6)),
                     _buildStatNumber('138', 'Required Credits', Colors.black),
-                    _buildStatNumber('${_stats?.completedCourses ?? 80}', 'Completed', const Color(0xFF10B981)),
+                    _buildStatNumber('${_stats?.completedCourses ?? 0}', 'Completed', const Color(0xFF10B981)),
                   ],
                 ),
                 const SizedBox(height: 30),
@@ -771,10 +1137,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 8),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(5),
-                  child: LinearProgressIndicator(value: (_stats?.totalCredits ?? 80) / 138, minHeight: 10, backgroundColor: const Color(0xFFE0E0E0), color: const Color(0xFF0054A6)),
+                  child: LinearProgressIndicator(value: (_stats?.totalCredits ?? 0) / 138, minHeight: 10, backgroundColor: const Color(0xFFE0E0E0), color: const Color(0xFF0054A6)),
                 ),
-                const SizedBox(height: 8),
-                const Align(alignment: Alignment.centerRight, child: Text('On track to graduate in 3 semesters', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w300)))
               ],
             ),
           ),
@@ -836,7 +1200,7 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 // ==========================================
-// 6.5. MÀN HÌNH DIỄN ĐÀN (FORUM SCREEN)
+// MÀN HÌNH DIỄN ĐÀN (FORUM SCREEN)
 // ==========================================
 class ForumScreen extends StatefulWidget {
   const ForumScreen({super.key});
@@ -846,57 +1210,81 @@ class ForumScreen extends StatefulWidget {
 }
 
 class _ForumScreenState extends State<ForumScreen> {
-  // Dữ liệu ảo cho diễn đàn
-  final List<ForumPost> _posts = [
-    ForumPost(id: '1', authorName: 'Trần B', authorEmail: 'tranb@student.hcmus.edu.vn', title: 'Kinh nghiệm học Cấu trúc dữ liệu và Giải thuật?', snippet: 'Mình đang gặp khó khăn khi học phần Cây nhị phân và Đồ thị, mọi người có tài liệu hay tip học nào hiệu quả chia sẻ giúp mình với ạ!', content: 'Chào mọi người, hiện tại mình đang học môn Cấu trúc dữ liệu và Giải thuật. Phần Danh sách liên kết và Stack/Queue mình nắm khá ổn, nhưng đến Cây nhị phân và Đồ thị thì bị ngợp thực sự. Cả nhà có kênh YouTube, blog hay khóa học nào giảng dễ hiểu phần này không ạ? Cảm ơn cả nhà nhiều!', timeAgo: '2 giờ trước', tags: ['Hỏi đáp', 'CTDL'], upvotes: 24, comments: 5),
-    ForumPost(id: '2', authorName: 'Nguyễn A', authorEmail: 'nguyena@student.hcmus.edu.vn', title: 'Tài liệu ôn thi cuối kỳ Mạng Máy Tính', snippet: 'Gửi các bạn bộ đề cương và một số câu hỏi trắc nghiệm ôn tập môn Mạng Máy Tính mình vừa tổng hợp được nhé.', content: 'Gửi các bạn bộ đề cương và một số câu hỏi trắc nghiệm ôn tập môn Mạng Máy Tính mình vừa tổng hợp được nhé. Tài liệu này bám sát đề thi năm ngoái và có đáp án chi tiết ở cuối trang. Link tải: [Google Drive Link]. Chúc mọi người thi tốt!', timeAgo: '5 giờ trước', tags: ['Tài liệu', 'Chia sẻ'], upvotes: 112, comments: 15),
-    ForumPost(id: '3', authorName: 'Lê C', authorEmail: 'lec@student.hcmus.edu.vn', title: 'Xin review giảng viên dạy Hệ điều hành', snippet: 'Kỳ tới mình định đăng ký lớp của thầy X, có bạn nào học thầy rồi cho mình xin chút review về cách cho điểm và bài tập lớn với ạ.', content: 'Kỳ tới mình định đăng ký lớp của thầy X, có bạn nào học thầy rồi cho mình xin chút review về cách cho điểm và bài tập lớn với ạ. Nghe đồn thầy cho Project rất khó và chấm điểm gắt, không biết thực hư thế nào. Mong cao nhân đi trước chỉ giáo!', timeAgo: '1 ngày trước', tags: ['Review', 'HĐH'], upvotes: 8, comments: 22),
-  ];
+  List<ForumPost> _posts = [];
+  bool _isLoading = true;
+  String _errorMsg = "";
 
   int _selectedTabIndex = 0;
   final List<String> _tabs = ["All Discussions", "My Posts", "Trending", "Q&A"];
   String _searchQuery = "";
 
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fetchPosts());
+  }
+
+  Future<void> _fetchPosts() async {
+    setState(() { _isLoading = true; _errorMsg = ""; });
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/forums/feed?studentId=$studentId&page=0&size=20'),
+      ).timeout(const Duration(seconds: 15));
+
+      if (response.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result']['content'] ?? [];
+        setState(() {
+          _posts = data.map((json) => ForumPost.fromJson(json)).toList();
+          _isLoading = false;
+        });
+      } else {
+        setState(() { _errorMsg = "Lỗi Server Forum: ${response.statusCode}"; _isLoading = false; });
+      }
+    } catch (e) {
+      setState(() { _errorMsg = "Lỗi kết nối mạng hoặc BE chưa mở."; _isLoading = false; });
+    }
+  }
+
   List<ForumPost> get _filteredPosts {
     List<ForumPost> result = List.from(_posts);
 
-    // Lọc theo tìm kiếm
     if (_searchQuery.isNotEmpty) {
       result = result.where((p) => p.title.toLowerCase().contains(_searchQuery.toLowerCase()) || p.snippet.toLowerCase().contains(_searchQuery.toLowerCase())).toList();
     }
 
-    // Lọc theo Tab
     if (_selectedTabIndex == 1) {
-      // Tab My Posts: Lọc theo email đang đăng nhập
       final auth = Provider.of<AuthProvider>(context, listen: false);
-      final myEmail = auth.student?.email ?? "";
-      result = result.where((p) => p.authorEmail == myEmail).toList();
+      final myId = auth.student?.id ?? 0;
+      final myName = auth.student?.fullName ?? "";
+      result = result.where((p) => p.authorId == myId || p.authorName == myName).toList();
     } else if (_selectedTabIndex == 2) {
-      // Tab Trending: Sắp xếp theo lượng tương tác (upvote + cmt) và lấy Top 5
       result.sort((a, b) => (b.upvotes + b.comments).compareTo(a.upvotes + a.comments));
       if (result.length > 5) result = result.sublist(0, 5);
     } else if (_selectedTabIndex == 3) {
-      // Tab Q&A: Lọc theo tag Hỏi đáp
       result = result.where((p) => p.tags.contains('Hỏi đáp') || p.tags.contains('Q&A')).toList();
     }
 
     return result;
   }
 
-  // Chuyển sang màn hình Đăng bài mới
   void _createNewPost() async {
-    final newPost = await Navigator.push(context, MaterialPageRoute(builder: (_) => const CreatePostScreen()));
-    if (newPost != null && newPost is ForumPost) {
-      setState(() {
-        _posts.insert(0, newPost); // Thêm bài viết mới lên đầu
-      });
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đăng bài thành công!'), backgroundColor: Colors.green));
+    final result = await Navigator.push(context, MaterialPageRoute(builder: (_) => const CreatePostScreen()));
+    if (result == true || result == "deleted") {
+      _fetchPosts();
     }
   }
 
-  // Chuyển sang màn hình Chi tiết bài viết
-  void _viewPostDetail(ForumPost post) {
-    Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+  // THAY ĐỔI Ở ĐÂY: Thêm setState(() {}) khi trở về từ màn hình Chi Tiết Bài Viết
+  void _viewPostDetail(ForumPost post) async {
+    final result = await Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
+    if (result == "deleted") {
+      _fetchPosts();
+    } else {
+      // Cập nhật lại UI sau khi quay lại để làm mới trạng thái Like / Bình luận
+      setState(() {});
+    }
   }
 
   @override
@@ -912,7 +1300,9 @@ class _ForumScreenState extends State<ForumScreen> {
         icon: const Icon(Icons.auto_awesome, color: Colors.white),
         label: const Text('Hỏi AI', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
       ),
-      body: ListView(
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator(color: Color(0xFF0054A6)))
+          : ListView(
         padding: const EdgeInsets.all(24),
         children: [
           const Text('Community Forum', style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.black)),
@@ -920,7 +1310,6 @@ class _ForumScreenState extends State<ForumScreen> {
           const Text('Kết nối, đặt câu hỏi và chia sẻ tài liệu cùng bạn bè.', style: TextStyle(fontSize: 14, color: Colors.black54)),
           const SizedBox(height: 24),
 
-          // Thanh Tìm kiếm & Nút Đăng bài mới
           Row(
             children: [
               Expanded(
@@ -949,7 +1338,6 @@ class _ForumScreenState extends State<ForumScreen> {
           ),
           const SizedBox(height: 24),
 
-          // Tabs Phân loại
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -979,11 +1367,12 @@ class _ForumScreenState extends State<ForumScreen> {
           ),
           const SizedBox(height: 24),
 
-          // Hiển thị thông báo nếu không có bài nào
-          if (displayPosts.isEmpty)
+          if (_errorMsg.isNotEmpty)
+            Center(child: Text(_errorMsg, style: const TextStyle(color: Colors.red, fontSize: 15), textAlign: TextAlign.center))
+          else if (displayPosts.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 40),
-              child: Center(child: Text('Không tìm thấy bài đăng nào.', style: TextStyle(color: Colors.black54, fontSize: 16))),
+              child: Center(child: Text('Chưa có bài đăng nào.', style: TextStyle(color: Colors.black54, fontSize: 16))),
             )
           else
             ...displayPosts.map((post) => _buildPostCard(post)),
@@ -1017,6 +1406,22 @@ class _ForumScreenState extends State<ForumScreen> {
             Text(post.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0054A6))),
             const SizedBox(height: 8),
             Text(post.snippet, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14, color: Colors.black87, height: 1.4)),
+
+            if (post.imageUrl != null && post.imageUrl!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12.0),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(
+                    post.imageUrl!,
+                    fit: BoxFit.cover,
+                    width: double.infinity,
+                    height: 150,
+                    errorBuilder: (context, error, stackTrace) => const SizedBox(),
+                  ),
+                ),
+              ),
+
             const SizedBox(height: 16),
             Row(
               children: [
@@ -1027,7 +1432,7 @@ class _ForumScreenState extends State<ForumScreen> {
                   child: Text(tag, style: const TextStyle(fontSize: 11, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
                 )),
                 const Spacer(),
-                const Icon(Icons.thumb_up_alt_outlined, size: 16, color: Colors.black54),
+                Icon(post.isLikedLocally ? Icons.thumb_up : Icons.thumb_up_alt_outlined, size: 16, color: post.isLikedLocally ? const Color(0xFF0054A6) : Colors.black54),
                 const SizedBox(width: 4),
                 Text('${post.upvotes}', style: const TextStyle(color: Colors.black54, fontSize: 13, fontWeight: FontWeight.bold)),
                 const SizedBox(width: 16),
@@ -1043,7 +1448,6 @@ class _ForumScreenState extends State<ForumScreen> {
   }
 }
 
-// MÀN HÌNH TẠO BÀI VIẾT MỚI
 class CreatePostScreen extends StatefulWidget {
   const CreatePostScreen({super.key});
 
@@ -1055,37 +1459,92 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   final _titleCtrl = TextEditingController();
   final _contentCtrl = TextEditingController();
   final _tagsCtrl = TextEditingController();
+  bool _isSubmitting = false;
 
-  void _submitPost() {
+  File? _selectedImage;
+  final ImagePicker _picker = ImagePicker();
+
+  Future<void> _pickImage() async {
+    try {
+      final XFile? image = await _picker.pickImage(source: ImageSource.gallery);
+      if (image != null) {
+        setState(() {
+          _selectedImage = File(image.path);
+        });
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Không thể tải ảnh lên')));
+    }
+  }
+
+  void _submitPost() async {
     if (_titleCtrl.text.trim().isEmpty || _contentCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Vui lòng nhập đủ Tiêu đề và Nội dung!'), backgroundColor: Colors.red));
       return;
     }
 
-    final auth = Provider.of<AuthProvider>(context, listen: false);
-    final user = auth.student;
+    setState(() => _isSubmitting = true);
 
-    // Xử lý chuỗi Tags (Cắt bằng dấu phẩy)
+    final auth = Provider.of<AuthProvider>(context, listen: false);
     List<String> parsedTags = _tagsCtrl.text.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     if (parsedTags.isEmpty) parsedTags = ['Thảo luận'];
+    String tagsString = parsedTags.join(', ');
 
-    // Tạo object ForumPost mới
-    ForumPost newPost = ForumPost(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
-      authorName: user?.fullName ?? 'Ẩn danh',
-      authorEmail: user?.email ?? '',
-      authorAvatar: user?.avatarPath,
-      title: _titleCtrl.text.trim(),
-      snippet: _contentCtrl.text.length > 60 ? '${_contentCtrl.text.substring(0, 60)}...' : _contentCtrl.text,
-      content: _contentCtrl.text.trim(),
-      timeAgo: 'Vừa xong',
-      tags: parsedTags,
-      upvotes: 0,
-      comments: 0,
-    );
+    final studentId = auth.student?.id ?? 0;
 
-    // Trả kết quả về màn hình trước
-    Navigator.pop(context, newPost);
+    if (studentId == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID trên Server. Vui lòng đăng xuất và đăng nhập lại để lấy ID.'), backgroundColor: Colors.red));
+      setState(() => _isSubmitting = false);
+      return;
+    }
+
+    try {
+      User? fbUser = FirebaseAuth.instance.currentUser;
+      String? token = await fbUser?.getIdToken();
+
+      if (_selectedImage != null) {
+        var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/forums/posts'));
+        request.headers['Authorization'] = 'Bearer ${token ?? ''}';
+
+        request.fields['forumId'] = '1';
+        request.fields['studentId'] = studentId.toString();
+        request.fields['title'] = _titleCtrl.text.trim();
+        request.fields['content'] = _contentCtrl.text.trim();
+        request.fields['tags'] = tagsString;
+        request.files.add(await http.MultipartFile.fromPath('image', _selectedImage!.path));
+
+        var streamedResponse = await request.send().timeout(const Duration(seconds: 20));
+        if (streamedResponse.statusCode == 200 || streamedResponse.statusCode == 201) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã đăng bài viết kèm ảnh!'), backgroundColor: Colors.green));
+          if (mounted) Navigator.pop(context, true);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi Server (${streamedResponse.statusCode})'), backgroundColor: Colors.red, duration: const Duration(seconds: 5)));
+        }
+      } else {
+        final response = await http.post(
+            Uri.parse('${ApiConfig.baseUrl}/forums/posts-simple'),
+            headers: {'Authorization': 'Bearer ${token ?? ''}', 'Content-Type': 'application/json; charset=UTF-8'},
+            body: jsonEncode({
+              "forumId": 1,
+              "studentId": studentId,
+              "title": _titleCtrl.text.trim(),
+              "content": _contentCtrl.text.trim(),
+              "tags": tagsString
+            })
+        ).timeout(const Duration(seconds: 15));
+
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã đăng bài viết!'), backgroundColor: Colors.green));
+          if (mounted) Navigator.pop(context, true);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi Server (${response.statusCode}): ${response.body}'), backgroundColor: Colors.red, duration: const Duration(seconds: 5)));
+        }
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi Mạng / Timeout khi kết nối Backend'), backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
   }
 
   @override
@@ -1098,7 +1557,9 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         leading: const BackButton(color: Colors.black),
         title: const Text('Tạo Bài Viết', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
         actions: [
-          TextButton(
+          _isSubmitting
+              ? const Padding(padding: EdgeInsets.all(16.0), child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0054A6))))
+              : TextButton(
             onPressed: _submitPost,
             child: const Text('Đăng', style: TextStyle(color: Color(0xFF0054A6), fontWeight: FontWeight.bold, fontSize: 16)),
           )
@@ -1122,14 +1583,44 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
                 decoration: const InputDecoration(hintText: 'Bạn muốn chia sẻ điều gì?', border: InputBorder.none),
               ),
             ),
-            const Divider(),
-            TextField(
-              controller: _tagsCtrl,
-              decoration: const InputDecoration(
-                hintText: 'Thêm thẻ (cách nhau bởi dấu phẩy, VD: Tài liệu, HĐH)',
-                prefixIcon: Icon(Icons.local_offer_outlined, color: Colors.black54),
-                border: InputBorder.none,
+            if (_selectedImage != null)
+              Stack(
+                alignment: Alignment.topRight,
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(top: 8, bottom: 8),
+                    height: 150,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      image: DecorationImage(image: FileImage(_selectedImage!), fit: BoxFit.cover),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.cancel, color: Colors.white),
+                    onPressed: () => setState(() => _selectedImage = null),
+                  )
+                ],
               ),
+            const Divider(),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _tagsCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'Thêm thẻ (VD: HĐH)',
+                      prefixIcon: Icon(Icons.local_offer_outlined, color: Colors.black54),
+                      border: InputBorder.none,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.image_outlined, color: Color(0xFF0054A6)),
+                  onPressed: _pickImage,
+                  tooltip: 'Đính kèm ảnh',
+                )
+              ],
             ),
           ],
         ),
@@ -1138,159 +1629,583 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   }
 }
 
-// MÀN HÌNH CHI TIẾT BÀI VIẾT
-class PostDetailScreen extends StatelessWidget {
+class PostDetailScreen extends StatefulWidget {
   final ForumPost post;
   const PostDetailScreen({super.key, required this.post});
 
   @override
+  State<PostDetailScreen> createState() => _PostDetailScreenState();
+}
+
+class _PostDetailScreenState extends State<PostDetailScreen> {
+  late int _upvotes;
+  late bool _isLiked;
+  bool _isLiking = false;
+
+  final TextEditingController _commentCtrl = TextEditingController();
+  final FocusNode _commentFocusNode = FocusNode();
+  List<ForumComment> _comments = [];
+  bool _isLoadingComments = true;
+  bool _isSubmittingComment = false;
+
+  // XỬ LÝ REPLY (TRẢ LỜI)
+  int? _replyingToId;
+  String? _replyingToName;
+
+  @override
+  void initState() {
+    super.initState();
+    _upvotes = widget.post.upvotes;
+    _isLiked = widget.post.isLikedLocally;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fetchComments();
+      _checkIfLiked();
+      _fetchLikesCount();
+    });
+  }
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    _commentFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _checkIfLiked() async {
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    if (studentId == 0) return;
+
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/is-liked?studentId=$studentId'),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (mounted) {
+          setState(() {
+            _isLiked = data['result'] ?? false;
+            widget.post.isLikedLocally = _isLiked;
+          });
+        }
+      }
+    } catch (e) {
+      print("Lỗi check Like: $e");
+    }
+  }
+
+  Future<void> _fetchLikesCount() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/likes-count'),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes));
+        if (mounted) {
+          setState(() {
+            _upvotes = data['result'] ?? _upvotes;
+            widget.post.upvotes = _upvotes;
+          });
+        }
+      }
+    } catch (e) {
+      print("Lỗi kéo Like count: $e");
+    }
+  }
+
+  Future<void> _fetchComments() async {
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/comments'),
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result']['content'] ?? [];
+        if (mounted) {
+          setState(() {
+            _comments = data.map((json) => ForumComment.fromJson(json)).toList();
+            _isLoadingComments = false;
+          });
+        }
+      } else {
+        if (mounted) setState(() => _isLoadingComments = false);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _isLoadingComments = false);
+    }
+  }
+
+  void _deletePost() async {
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    if (studentId == 0) return;
+
+    bool confirm = await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Xóa bài viết'),
+        content: const Text('Bạn có chắc chắn muốn xóa bài viết này không?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Xóa', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    ) ?? false;
+
+    if (!confirm) return;
+
+    try {
+      User? user = FirebaseAuth.instance.currentUser;
+      String? token = await user?.getIdToken();
+      final response = await http.delete(
+        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}?authorId=$studentId'),
+        headers: {'Authorization': 'Bearer ${token ?? ''}'},
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã xóa bài viết!'), backgroundColor: Colors.green));
+        Navigator.pop(context, "deleted");
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi BE: ${response.statusCode}'), backgroundColor: Colors.red));
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi mạng!'), backgroundColor: Colors.red));
+    }
+  }
+
+  void _deleteComment(int commentId) async {
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    if (studentId == 0) return;
+
+    bool confirm = await showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Xóa bình luận'),
+        content: const Text('Bạn có muốn xóa bình luận này?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Xóa', style: TextStyle(color: Colors.red))),
+        ],
+      ),
+    ) ?? false;
+
+    if (!confirm) return;
+
+    try {
+      User? user = FirebaseAuth.instance.currentUser;
+      String? token = await user?.getIdToken();
+      final response = await http.delete(
+        Uri.parse('${ApiConfig.baseUrl}/forums/comments/$commentId?authorId=$studentId'),
+        headers: {'Authorization': 'Bearer ${token ?? ''}'},
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        setState(() {
+          _comments.removeWhere((c) => c.id == commentId);
+          widget.post.comments--;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã xóa bình luận!'), backgroundColor: Colors.green));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi BE: ${response.statusCode}'), backgroundColor: Colors.red));
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi mạng!'), backgroundColor: Colors.red));
+    }
+  }
+
+  void _toggleLike() async {
+    if (_isLiking) return;
+    _isLiking = true;
+
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    if (studentId == 0) {
+      _isLiking = false;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID từ BE, không thể Thích.')));
+      return;
+    }
+
+    setState(() {
+      _isLiked = !_isLiked;
+      _isLiked ? _upvotes++ : _upvotes--;
+      widget.post.isLikedLocally = _isLiked;
+      widget.post.upvotes = _upvotes;
+    });
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/like?studentId=$studentId'),
+      );
+      if (response.statusCode != 200) {
+        if (mounted) {
+          setState(() {
+            _isLiked ? _upvotes-- : _upvotes++;
+            _isLiked = !_isLiked;
+            widget.post.isLikedLocally = _isLiked;
+            widget.post.upvotes = _upvotes;
+          });
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi BE: Không thể lưu lượt thích')));
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isLiked ? _upvotes-- : _upvotes++;
+          _isLiked = !_isLiked;
+          widget.post.isLikedLocally = _isLiked;
+          widget.post.upvotes = _upvotes;
+        });
+      }
+    } finally {
+      _isLiking = false;
+    }
+  }
+
+  void _startReply(int commentId, String authorName) {
+    setState(() {
+      _replyingToId = commentId;
+      _replyingToName = authorName;
+    });
+    _commentCtrl.text = "@$authorName ";
+    _commentFocusNode.requestFocus();
+  }
+
+  void _cancelReply() {
+    setState(() {
+      _replyingToId = null;
+      _replyingToName = null;
+    });
+    _commentCtrl.clear();
+  }
+
+  void _submitComment() async {
+    if (_commentCtrl.text.trim().isEmpty) return;
+
+    final content = _commentCtrl.text.trim();
+    setState(() => _isSubmittingComment = true);
+
+    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+
+    if (studentId == 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID từ Backend, không thể bình luận!'), backgroundColor: Colors.red));
+      setState(() => _isSubmittingComment = false);
+      return;
+    }
+
+    User? user = FirebaseAuth.instance.currentUser;
+    String? token = await user?.getIdToken();
+
+    // GỌI API THỰC TẾ CHO TEXT COMMENT VÀ REPLY
+    try {
+      Map<String, dynamic> requestBody = {
+        "postId": int.parse(widget.post.id),
+        "studentId": studentId,
+        "content": content
+      };
+
+      if (_replyingToId != null) {
+        requestBody["parentId"] = _replyingToId;
+      }
+
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/forums/comments'),
+          headers: {'Authorization': 'Bearer ${token ?? ''}', 'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode(requestBody)
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        setState(() {
+          // Bổ sung vào list trên màn hình
+          _comments.insert(0, ForumComment(
+              id: jsonDecode(utf8.decode(response.bodyBytes))['result']['id'] ?? 999,
+              authorId: studentId,
+              authorName: user?.displayName ?? 'Bạn',
+              content: content,
+              timeAgo: 'Vừa xong'
+          ));
+          _commentCtrl.clear();
+          widget.post.comments++;
+        });
+
+        // MOCK NOTIFICATION GỬI CHO NGƯỜI ĐƯỢC TAG NẾU CÓ REPLY
+        if (_replyingToName != null) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã gửi thông báo tag tên đến @_replyingToName!'), backgroundColor: Colors.green));
+        }
+
+        _cancelReply();
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Lỗi Server (${response.statusCode}): ${response.body}'), backgroundColor: Colors.red));
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi mạng, chưa thể bình luận!'), backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _isSubmittingComment = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final currentStudentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+
     return Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
         backgroundColor: Colors.white, elevation: 1, leading: const BackButton(color: Colors.black),
         title: const Text('Chi Tiết Bài Viết', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+        actions: [
+          if (currentStudentId == widget.post.authorId)
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.red),
+              onPressed: _deletePost,
+              tooltip: 'Xóa bài viết',
+            )
+        ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Tác giả & Thời gian
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 20,
-                  backgroundColor: const Color(0xFFE0E0E0),
-                  backgroundImage: post.authorAvatar != null ? NetworkImage(post.authorAvatar!) : null,
-                  child: post.authorAvatar == null ? const Icon(Icons.person, size: 24, color: Colors.black38) : null,
-                ),
-                const SizedBox(width: 12),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(post.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                    const SizedBox(height: 2),
-                    Text(post.timeAgo, style: const TextStyle(fontSize: 12, color: Colors.black45)),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-
-            // Tiêu đề
-            Text(post.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: Color(0xFF0054A6))),
-            const SizedBox(height: 16),
-
-            // Nội dung chi tiết
-            Text(post.content, style: const TextStyle(fontSize: 16, color: Colors.black87, height: 1.6)),
-            const SizedBox(height: 24),
-
-            // Tags
-            Row(
-              children: post.tags.map((tag) => Container(
-                margin: const EdgeInsets.only(right: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                decoration: BoxDecoration(color: const Color(0xFFE6F0FA), borderRadius: BorderRadius.circular(4)),
-                child: Text(tag, style: const TextStyle(fontSize: 12, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
-              )).toList(),
-            ),
-            const SizedBox(height: 24),
-            const Divider(),
-
-            // Tương tác
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: [
-                TextButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(Icons.thumb_up_alt_outlined, color: Colors.black54),
-                  label: Text('${post.upvotes} Thích', style: const TextStyle(color: Colors.black54)),
-                ),
-                TextButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(Icons.chat_bubble_outline, color: Colors.black54),
-                  label: Text('${post.comments} Bình luận', style: const TextStyle(color: Colors.black54)),
-                ),
-                TextButton.icon(
-                  onPressed: () {},
-                  icon: const Icon(Icons.share_outlined, color: Colors.black54),
-                  label: const Text('Chia sẻ', style: TextStyle(color: Colors.black54)),
-                ),
-              ],
-            ),
-            const Divider(),
-            const SizedBox(height: 16),
-            const Text('Bình luận', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 16),
-            // Khung nhập bình luận
-            Row(
-              children: [
-                const CircleAvatar(radius: 16, backgroundColor: Color(0xFFE0E0E0), child: Icon(Icons.person, size: 20, color: Colors.black38)),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    decoration: InputDecoration(
-                      hintText: 'Thêm bình luận...',
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      filled: true, fillColor: const Color(0xFFF4F6F9),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
-                    ),
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 20,
+                        backgroundColor: const Color(0xFFE0E0E0),
+                        backgroundImage: widget.post.authorAvatar != null ? NetworkImage(widget.post.authorAvatar!) : null,
+                        child: widget.post.authorAvatar == null ? const Icon(Icons.person, size: 24, color: Colors.black38) : null,
+                      ),
+                      const SizedBox(width: 12),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(widget.post.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                          const SizedBox(height: 2),
+                          Text(widget.post.timeAgo, style: const TextStyle(fontSize: 12, color: Colors.black45)),
+                        ],
+                      ),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 24),
+
+                  Text(widget.post.title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 22, color: Color(0xFF0054A6))),
+                  const SizedBox(height: 16),
+
+                  Text(widget.post.content, style: const TextStyle(fontSize: 16, color: Colors.black87, height: 1.6)),
+
+                  if (widget.post.imageUrl != null && widget.post.imageUrl!.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 16.0),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.network(
+                          widget.post.imageUrl!,
+                          fit: BoxFit.contain,
+                          width: double.infinity,
+                          errorBuilder: (context, error, stackTrace) => const SizedBox(),
+                        ),
+                      ),
+                    ),
+
+                  const SizedBox(height: 24),
+
+                  Row(
+                    children: widget.post.tags.map((tag) => Container(
+                      margin: const EdgeInsets.only(right: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(color: const Color(0xFFE6F0FA), borderRadius: BorderRadius.circular(4)),
+                      child: Text(tag, style: const TextStyle(fontSize: 12, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
+                    )).toList(),
+                  ),
+                  const SizedBox(height: 24),
+                  const Divider(),
+
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceAround,
+                    children: [
+                      TextButton.icon(
+                        onPressed: _toggleLike,
+                        icon: Icon(_isLiked ? Icons.thumb_up : Icons.thumb_up_alt_outlined, color: _isLiked ? const Color(0xFF0054A6) : Colors.black54),
+                        label: Text('$_upvotes Thích', style: TextStyle(color: _isLiked ? const Color(0xFF0054A6) : Colors.black54)),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _commentFocusNode.requestFocus(),
+                        icon: const Icon(Icons.chat_bubble_outline, color: Colors.black54),
+                        label: Text('${widget.post.comments} Bình luận', style: const TextStyle(color: Colors.black54)),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: '${ApiConfig.baseUrl}/forums/posts/${widget.post.id}'));
+                          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã sao chép liên kết bài viết!'), backgroundColor: Colors.green));
+                        },
+                        icon: const Icon(Icons.share_outlined, color: Colors.black54),
+                        label: const Text('Chia sẻ', style: TextStyle(color: Colors.black54)),
+                      ),
+                    ],
+                  ),
+                  const Divider(),
+                  const SizedBox(height: 16),
+                  const Text('Bình luận', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 16),
+
+                  if (_isLoadingComments)
+                    const Center(child: CircularProgressIndicator())
+                  else if (_comments.isEmpty)
+                    const Text('Chưa có bình luận nào.', style: TextStyle(color: Colors.black54, fontStyle: FontStyle.italic))
+                  else
+                    ..._comments.map((c) => Padding(
+                      padding: const EdgeInsets.only(bottom: 16),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          CircleAvatar(
+                            radius: 16,
+                            backgroundColor: const Color(0xFFE0E0E0),
+                            backgroundImage: c.authorAvatarUrl != null ? NetworkImage(c.authorAvatarUrl!) : null,
+                            child: c.authorAvatarUrl == null ? const Icon(Icons.person, size: 20, color: Colors.black38) : null,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(color: const Color(0xFFF4F6F9), borderRadius: BorderRadius.circular(12)),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Text(c.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                      Row(
+                                        children: [
+                                          Text(c.timeAgo, style: const TextStyle(fontSize: 11, color: Colors.black45)),
+                                          if (c.authorId == currentStudentId) ...[
+                                            const SizedBox(width: 4),
+                                            GestureDetector(
+                                              onTap: () => _deleteComment(c.id),
+                                              child: const Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+                                            )
+                                          ]
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(c.content, style: const TextStyle(fontSize: 14)),
+
+                                  // Nút Trả Lời
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 4.0),
+                                    child: GestureDetector(
+                                      onTap: () => _startReply(c.id, c.authorName),
+                                      child: const Text('Trả lời', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0054A6))),
+                                    ),
+                                  ),
+
+                                  if (c.replies != null && c.replies!.isNotEmpty)
+                                    ...c.replies!.map((r) => Padding(
+                                      padding: const EdgeInsets.only(top: 8.0, left: 16.0),
+                                      child: Row(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          const Icon(Icons.subdirectory_arrow_right, size: 16, color: Colors.black38),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment: CrossAxisAlignment.start,
+                                              children: [
+                                                Row(
+                                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                                  children: [
+                                                    Text(r.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.black54)),
+                                                    if (r.authorId == currentStudentId)
+                                                      GestureDetector(
+                                                        onTap: () => _deleteComment(r.id),
+                                                        child: const Icon(Icons.delete_outline, size: 14, color: Colors.redAccent),
+                                                      )
+                                                  ],
+                                                ),
+                                                Text(r.content, style: const TextStyle(fontSize: 13, color: Colors.black87)),
+                                              ],
+                                            ),
+                                          )
+                                        ],
+                                      ),
+                                    ))
+                                ],
+                              ),
+                            ),
+                          )
+                        ],
+                      ),
+                    )),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+
+          // KHUNG NHẬP COMMENT CHỈ TEXT & REPLY
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, -2))],
+            ),
+            child: SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_replyingToName != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8.0),
+                      child: Row(
+                        children: [
+                          Text('Đang trả lời @$_replyingToName', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0054A6))),
+                          const Spacer(),
+                          GestureDetector(onTap: _cancelReply, child: const Icon(Icons.close, size: 16, color: Colors.black54))
+                        ],
+                      ),
+                    ),
+
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _commentCtrl,
+                          focusNode: _commentFocusNode,
+                          minLines: 1,
+                          maxLines: 3,
+                          decoration: InputDecoration(
+                            hintText: 'Thêm bình luận...',
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                            filled: true, fillColor: const Color(0xFFF4F6F9),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      _isSubmittingComment
+                          ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                          : IconButton(
+                        icon: const Icon(Icons.send, color: Color(0xFF0054A6)),
+                        onPressed: _submitComment,
+                      )
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          )
+        ],
       ),
     );
   }
 }
 
 // ==========================================
-// 7. CHATBOT SCREEN (NATIVE UI GỌI API)
+// 7. MÀN HÌNH CHATBOT NATIVE (GỌI API LIGHTRAG)
 // ==========================================
-
-// Service gọi API Multi-Agent
-class AgentApiService {
-  static const String baseUrl = 'http://192.168.1.4:8000';
-
-  Future<String> askQuestion(String question, String studentEmail) async {
-    final url = Uri.parse('$baseUrl/ask'); // Tên endpoint có thể là /ask hoặc /chat tùy vào API của bạn
-    try {
-      final response = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: jsonEncode({
-          "query": question,
-          "thread_id": studentEmail // Dùng email để AI nhớ lịch sử chat của từng sinh viên
-        }),
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        // Trả về dữ liệu (Thử 'response' hoặc 'answer' tùy theo backend trả về key nào)
-        return data['response'] ?? data['answer'] ?? "Hệ thống đã nhận yêu cầu nhưng không có nội dung trả về.";
-      } else {
-        return "Xin lỗi, hệ thống cố vấn đang gặp sự cố (Lỗi ${response.statusCode}).";
-      }
-    } catch (e) {
-      return "Không thể kết nối đến máy chủ Cố vấn. Vui lòng kiểm tra lại mạng hoặc IP backend.";
-    }
-  }
-}
-
-// Model cấu trúc tin nhắn
-class ChatMessage {
-  final String text;
-  final bool isUser;
-  ChatMessage({required this.text, required this.isUser});
-}
-
-// Giao diện màn hình Chat
 class ChatbotScreen extends StatefulWidget {
   const ChatbotScreen({super.key});
 
@@ -1299,137 +2214,246 @@ class ChatbotScreen extends StatefulWidget {
 }
 
 class _ChatbotScreenState extends State<ChatbotScreen> {
-  final TextEditingController _textController = TextEditingController();
-  final List<ChatMessage> _messages = [];
+  final TextEditingController _chatController = TextEditingController();
+  final List<Map<String, dynamic>> _messages = [
+    {"isUser": false, "text": "Xin chào! Mình là AI Advisor. Bạn có câu hỏi gì cần hỗ trợ không?"}
+  ];
   bool _isTyping = false;
-  final AgentApiService _apiService = AgentApiService();
 
-  @override
-  void initState() {
-    super.initState();
-    // Lời chào mở màn của AI khi sinh viên vừa vào giao diện
-    _messages.add(ChatMessage(
-        text: "Chào bạn! Mình là AI Cố vấn Học tập. Mình có thể giúp gì cho bạn hôm nay?",
-        isUser: false
-    ));
+  // HÀM MỚI: Parse Markdown cơ bản (Chuyển **text** thành chữ in đậm và # thành Tiêu đề)
+  Widget _buildFormattedText(String text, bool isUser) {
+    final defaultStyle = TextStyle(color: isUser ? Colors.white : Colors.black87, fontSize: 15, height: 1.5);
+
+    List<InlineSpan> spans = [];
+    // Tách dòng an toàn, bắt cả trường hợp AI trả về \r\n
+    List<String> lines = text.split(RegExp(r'\r?\n'));
+
+    for (int i = 0; i < lines.length; i++) {
+      String line = lines[i];
+      double currentFontSize = defaultStyle.fontSize!;
+      FontWeight currentFontWeight = FontWeight.normal;
+      Color? currentColor = defaultStyle.color;
+
+      // Xử lý Heading (Dấu # ở đầu dòng)
+      if (line.trimLeft().startsWith('#')) {
+        String trimmedLine = line.trimLeft();
+        int hashCount = 0;
+        while (hashCount < trimmedLine.length && trimmedLine[hashCount] == '#') {
+          hashCount++;
+        }
+
+        line = trimmedLine.substring(hashCount).trimLeft();
+
+        // Cấu hình size chữ TĂNG MẠNH HƠN để dễ nhận diện
+        currentFontWeight = FontWeight.bold;
+        if (hashCount == 1) {
+          currentFontSize = 24;
+          if (!isUser) currentColor = const Color(0xFF0054A6); // H1 cho AI có màu xanh
+        } else if (hashCount == 2) {
+          currentFontSize = 20;
+          if (!isUser) currentColor = const Color(0xFF0054A6); // H2
+        } else {
+          currentFontSize = 18; // H3 trở lên
+        }
+      }
+
+      final lineStyle = defaultStyle.copyWith(
+        fontSize: currentFontSize,
+        fontWeight: currentFontWeight,
+        color: currentColor,
+      );
+      final boldStyle = lineStyle.copyWith(fontWeight: FontWeight.bold);
+
+      // Tách chuỗi dựa trên dấu ** để in đậm
+      List<String> parts = line.split('**');
+      for (int j = 0; j < parts.length; j++) {
+        if (parts[j].isEmpty) continue; // Bỏ qua chuỗi rỗng
+        if (j % 2 == 0) {
+          spans.add(TextSpan(text: parts[j], style: lineStyle));
+        } else {
+          spans.add(TextSpan(text: parts[j], style: boldStyle));
+        }
+      }
+
+      // Thêm dấu xuống dòng nếu không phải dòng cuối
+      if (i < lines.length - 1) {
+        spans.add(TextSpan(text: '\n', style: lineStyle)); // Dùng lineStyle để khoảng cách dòng đều
+      }
+    }
+
+    // Sửa lỗi UI của RichText bằng cách gán style mặc định cho root TextSpan
+    return RichText(text: TextSpan(style: defaultStyle, children: spans));
+  }
+
+  Future<String?> _getLightRagToken() async {
+    try {
+      final response = await http.post(
+        Uri.parse('https://lightrag.trannhattan.io.vn/login'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': 'admin', 'password': 'admin', 'grant_type': 'password'},
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body)['access_token'];
+      }
+    } catch (e) {
+      print("Login LightRAG Error: $e");
+    }
+    return null;
   }
 
   void _sendMessage() async {
-    if (_textController.text.trim().isEmpty) return;
+    if (_chatController.text.trim().isEmpty) return;
 
-    String userText = _textController.text.trim();
-    _textController.clear();
+    final userText = _chatController.text;
 
     setState(() {
-      _messages.add(ChatMessage(text: userText, isUser: true));
-      _isTyping = true; // Hiện vòng xoay "Đang suy nghĩ..."
+      _messages.insert(0, {"isUser": true, "text": userText});
+      _chatController.clear();
+      _isTyping = true;
     });
 
-    // Lấy email sinh viên từ AuthProvider để làm thread_id
-    final auth = Provider.of<AuthProvider>(context, listen: false);
-    String email = auth.student?.email ?? "guest_user";
+    try {
+      String? token = await _getLightRagToken();
+      if (token == null) {
+        if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Lỗi: Không thể lấy token xác thực từ AI Server."}); });
+        return;
+      }
 
-    // Gọi API
-    String aiResponse = await _apiService.askQuestion(userText, email);
+      final response = await http.post(
+        Uri.parse('https://lightrag.trannhattan.io.vn/query'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({
+          "query": userText,
+          "mode": "mix",
+        }),
+      ).timeout(const Duration(seconds: 40));
 
-    if (mounted) {
-      setState(() {
-        _messages.add(ChatMessage(text: aiResponse, isUser: false));
-        _isTyping = false; // Tắt vòng xoay
-      });
+      if (response.statusCode == 200) {
+        String botReply = "";
+        try {
+          final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+          if (decoded is Map) {
+            botReply = decoded['response']?.toString() ?? decoded['answer']?.toString() ?? decoded['data']?.toString() ?? decoded.toString();
+          } else {
+            botReply = decoded.toString();
+          }
+        } catch (e) {
+          botReply = utf8.decode(response.bodyBytes);
+        }
+
+        if (botReply.startsWith('"') && botReply.endsWith('"')) {
+          botReply = botReply.substring(1, botReply.length - 1).replaceAll(r'\n', '\n');
+        }
+
+        if (mounted) {
+          setState(() {
+            _isTyping = false;
+            _messages.insert(0, {"isUser": false, "text": botReply});
+          });
+        }
+      } else {
+        if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Lỗi máy chủ LightRAG: ${response.statusCode}\n${response.body}"}); });
+      }
+    } catch (e) {
+      if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Không thể kết nối đến máy chủ AI (Timeout/Lỗi Mạng)."}); });
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFD9D9D9),
-      appBar: const CustomAppBar(), // Tái sử dụng lại AppBar của app bạn
+      backgroundColor: const Color(0xFFF4F6F9),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 1,
+        iconTheme: const IconThemeData(color: Color(0xFF0054A6)),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: const [
+            Icon(Icons.auto_awesome, color: Color(0xFF0054A6)),
+            SizedBox(width: 8),
+            Text('AI Advisor', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 18)),
+          ],
+        ),
+      ),
       body: Column(
         children: [
-          // Khu vực hiển thị bong bóng chat
           Expanded(
             child: ListView.builder(
+              reverse: true,
               padding: const EdgeInsets.all(16),
               itemCount: _messages.length,
               itemBuilder: (context, index) {
                 final msg = _messages[index];
+                final isUser = msg["isUser"];
+
                 return Align(
-                  alignment: msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
                   child: Container(
                     margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(14),
-                    constraints: BoxConstraints(
-                      maxWidth: MediaQuery.of(context).size.width * 0.75,
-                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
                     decoration: BoxDecoration(
-                      color: msg.isUser ? const Color(0xFF0054A6) : Colors.white,
-                      borderRadius: BorderRadius.circular(16).copyWith(
-                        bottomRight: msg.isUser ? const Radius.circular(0) : null,
-                        bottomLeft: !msg.isUser ? const Radius.circular(0) : null,
+                      color: isUser ? const Color(0xFF0054A6) : Colors.white,
+                      border: isUser ? null : Border.all(color: Colors.black12),
+                      borderRadius: BorderRadius.only(
+                        topLeft: const Radius.circular(16),
+                        topRight: const Radius.circular(16),
+                        bottomLeft: isUser ? const Radius.circular(16) : const Radius.circular(4),
+                        bottomRight: isUser ? const Radius.circular(4) : const Radius.circular(16),
                       ),
                     ),
-                    child: Text(
-                      msg.text,
-                      style: TextStyle(
-                        color: msg.isUser ? Colors.white : Colors.black87,
-                        fontSize: 15,
-                        height: 1.4,
-                      ),
-                    ),
+                    // SỬ DỤNG HÀM VỪA TẠO THAY VÌ TEXT() BÌNH THƯỜNG
+                    child: _buildFormattedText(msg["text"], isUser),
                   ),
                 );
               },
             ),
           ),
-
-          // Dòng chữ hiển thị khi AI đang xử lý câu trả lời
           if (_isTyping)
             const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              padding: EdgeInsets.only(left: 20, bottom: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text(
-                    "Cố vấn AI đang suy nghĩ...",
-                    style: TextStyle(color: Colors.black54, fontStyle: FontStyle.italic, fontSize: 13)
-                ),
+                child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF0054A6))),
               ),
             ),
-
-          // Thanh nhập tin nhắn và nút gửi
           Container(
-            color: Colors.white,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _textController,
-                    textInputAction: TextInputAction.send,
-                    decoration: InputDecoration(
-                      hintText: 'Nhập câu hỏi của bạn...',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(24),
-                        borderSide: BorderSide.none,
-                      ),
-                      filled: true,
-                      fillColor: const Color(0xFFF4F6F9),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                    ),
-                    onSubmitted: (_) => _isTyping ? null : _sendMessage(),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                CircleAvatar(
-                  backgroundColor: _isTyping ? Colors.grey : const Color(0xFF0054A6),
-                  child: IconButton(
-                    icon: const Icon(Icons.send, color: Colors.white, size: 20),
-                    onPressed: _isTyping ? null : _sendMessage,
-                  ),
-                )
-              ],
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, -2))],
             ),
-          ),
+            child: SafeArea(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _chatController,
+                      decoration: InputDecoration(
+                        hintText: 'Nhập câu hỏi...',
+                        filled: true,
+                        fillColor: const Color(0xFFF4F6F9),
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+                      ),
+                      onSubmitted: (_) => _sendMessage(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CircleAvatar(
+                    backgroundColor: const Color(0xFF0054A6),
+                    child: IconButton(icon: const Icon(Icons.send, color: Colors.white), onPressed: _sendMessage),
+                  ),
+                ],
+              ),
+            ),
+          )
         ],
       ),
     );
@@ -1444,25 +2468,19 @@ class NotificationScreen extends StatefulWidget {
 }
 
 class _NotificationScreenState extends State<NotificationScreen> {
-  List<AppNotification> _notifications = [];
   bool _isLoading = true;
 
   @override
   void initState() {
     super.initState();
-    _fetchNotifications();
-  }
-
-  void _markAllAsRead() {
-    setState(() {
-      for (var notif in _notifications) {
-        notif.isRead = true;
-      }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _isLoading = false);
     });
   }
 
   void _showNotificationDetail(AppNotification notif) {
-    setState(() => notif.isRead = true);
+    Provider.of<AuthProvider>(context, listen: false).markNotificationAsRead(notif.id);
+
     showDialog(
       context: context,
       builder: (context) {
@@ -1484,28 +2502,18 @@ class _NotificationScreenState extends State<NotificationScreen> {
     );
   }
 
-  Future<void> _fetchNotifications() async {
-    await Future.delayed(const Duration(milliseconds: 500));
-    if (mounted) {
-      setState(() {
-        _notifications = [
-          AppNotification(id: 1, title: "Course Update", message: "New assignment posted in Advanced ML Course", type: "UPDATE", isRead: false, createdAt: "2h ago"),
-          AppNotification(id: 2, title: "Forum activity", message: "3 new replies to your ML discussion post", type: "FORUM", isRead: false, createdAt: "2h ago"),
-          AppNotification(id: 3, title: "Course Update", message: "New document posted in Deep Learning", type: "UPDATE", isRead: true, createdAt: "1d ago"),
-        ];
-        _isLoading = false;
-      });
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
+    final auth = Provider.of<AuthProvider>(context);
+
     return Scaffold(
       backgroundColor: const Color(0xFFD9D9D9),
       appBar: AppBar(backgroundColor: const Color(0xFFD9D9D9), elevation: 0, leading: const BackButton(color: Colors.black)),
       body: SafeArea(
         child: _isLoading
             ? const Center(child: CircularProgressIndicator(color: Color(0xFF0054A6)))
+            : auth.notifications.isEmpty
+            ? const Center(child: Text("Không có thông báo nào", style: TextStyle(color: Colors.black54, fontSize: 16)))
             : ListView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           children: [
@@ -1519,16 +2527,16 @@ class _NotificationScreenState extends State<NotificationScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text('Notifications', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.black)),
-                      TextButton(onPressed: _markAllAsRead, child: const Text('Mark all as read', style: TextStyle(color: Color(0xFF0054A6), fontWeight: FontWeight.w600))),
+                      TextButton(onPressed: auth.markAllNotificationsAsRead, child: const Text('Mark all as read', style: TextStyle(color: Color(0xFF0054A6), fontWeight: FontWeight.w600))),
                     ],
                   ),
                   const SizedBox(height: 16),
                   ListView.builder(
                     shrinkWrap: true,
                     physics: const NeverScrollableScrollPhysics(),
-                    itemCount: _notifications.length,
+                    itemCount: auth.notifications.length,
                     itemBuilder: (context, index) {
-                      final notif = _notifications[index];
+                      final notif = auth.notifications[index];
                       return GestureDetector(
                         onTap: () => _showNotificationDetail(notif),
                         child: Container(
@@ -1572,7 +2580,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 }
 
-// 9. Personal Info Screen
+// 9. Personal Info Screen MỚI
 class PersonalInfoScreen extends StatefulWidget {
   const PersonalInfoScreen({super.key});
 
@@ -1586,14 +2594,29 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
   final _dobCtrl = TextEditingController();
+  final _pobCtrl = TextEditingController();
+  final _courseCtrl = TextEditingController();
+  final _levelCtrl = TextEditingController();
+  final _industryCtrl = TextEditingController();
+  final _typeCtrl = TextEditingController();
+  final _posCtrl = TextEditingController();
+  final _startCtrl = TextEditingController();
 
   String? _tempAvatarPath;
   final ImagePicker _picker = ImagePicker();
 
   void _startEditing(Student student) {
     _nameCtrl.text = student.fullName == 'Chưa có' ? '' : student.fullName;
-    _phoneCtrl.text = student.phone == 'Chưa có' ? '' : student.phone;
-    _dobCtrl.text = student.dob == 'Chưa có' ? '' : student.dob;
+    _phoneCtrl.text = student.phone == 'Chưa cập nhật' ? '' : student.phone;
+    _dobCtrl.text = student.dob;
+    _pobCtrl.text = student.placeOfBirth == 'Chưa cập nhật' ? '' : student.placeOfBirth;
+    _courseCtrl.text = student.course == 'Chưa cập nhật' ? '' : student.course;
+    _levelCtrl.text = student.trainingLevel;
+    _industryCtrl.text = student.industry;
+    _typeCtrl.text = student.typeOfTraining;
+    _posCtrl.text = student.currentPosition;
+    _startCtrl.text = student.startDate;
+
     _tempAvatarPath = student.avatarPath;
 
     setState(() {
@@ -1616,12 +2639,12 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     }
   }
 
-  Future<void> _selectDate() async {
+  Future<void> _selectDate(TextEditingController ctrl) async {
     DateTime? picked = await showDatePicker(
       context: context,
-      initialDate: DateTime(2000),
+      initialDate: DateTime.now(),
       firstDate: DateTime(1950),
-      lastDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
       builder: (context, child) {
         return Theme(
           data: Theme.of(context).copyWith(
@@ -1635,7 +2658,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
 
     if (picked != null) {
       setState(() {
-        _dobCtrl.text = "${picked.day.toString().padLeft(2, '0')}/${picked.month.toString().padLeft(2, '0')}/${picked.year}";
+        ctrl.text = "${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}";
       });
     }
   }
@@ -1643,19 +2666,31 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   void _saveEditing() async {
     final auth = Provider.of<AuthProvider>(context, listen: false);
 
-    await auth.updateStudentInfo(
-      _nameCtrl.text.trim().isEmpty ? 'Chưa có' : _nameCtrl.text.trim(),
-      _phoneCtrl.text.trim().isEmpty ? 'Chưa có' : _phoneCtrl.text.trim(),
-      _dobCtrl.text.trim().isEmpty ? 'Chưa có' : _dobCtrl.text.trim(),
-      _tempAvatarPath,
-    );
+    Map<String, String> updatedData = {
+      'fullName': _nameCtrl.text.trim(),
+      'phone': _phoneCtrl.text.trim(),
+      'dob': _dobCtrl.text.trim(),
+      'placeOfBirth': _pobCtrl.text.trim(),
+      'course': _courseCtrl.text.trim(),
+      'trainingLevel': _levelCtrl.text.trim(),
+      'industry': _industryCtrl.text.trim(),
+      'typeOfTraining': _typeCtrl.text.trim(),
+      'currentPosition': _posCtrl.text.trim(),
+      'startDate': _startCtrl.text.trim(),
+    };
+
+    String? error = await auth.updateStudentInfo(updatedData, _tempAvatarPath);
 
     setState(() {
       _isEditing = false;
     });
 
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Cập nhật thông tin thành công!'), backgroundColor: Colors.green));
+      if (error == null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lưu thông tin thành công!'), backgroundColor: Colors.green));
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.orange));
+      }
     }
   }
 
@@ -1736,6 +2771,11 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                   ),
                   const SizedBox(height: 40),
 
+                  // BASIC INFO SECTION
+                  const Text('Basic Info', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0054A6))),
+                  const Divider(thickness: 1.5, color: Color(0xFF0054A6)),
+                  const SizedBox(height: 16),
+
                   Row(
                     children: [
                       Expanded(child: _buildInfoRow(Icons.phone_outlined, 'Phone', student.phone, _phoneCtrl)),
@@ -1745,15 +2785,43 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                   const SizedBox(height: 30),
                   Row(
                     children: [
-                      Expanded(child: _buildInfoRow(Icons.calendar_today_outlined, 'Date of Birth', student.dob, _dobCtrl, isDate: true)),
-                      Expanded(child: _buildInfoRow(Icons.work_outline, 'Role', student.role, null, isReadOnly: true)),
+                      Expanded(child: _buildInfoRow(Icons.calendar_today_outlined, 'Birthday', student.dob, _dobCtrl, isDate: true)),
+                      Expanded(child: _buildInfoRow(Icons.location_on_outlined, 'Place of Birth', student.placeOfBirth, _pobCtrl)),
+                    ],
+                  ),
+                  const SizedBox(height: 30),
+                  Row(
+                    children: [
+                      Expanded(child: _buildInfoRow(Icons.badge_outlined, 'Student Code', student.studentCode, null, isReadOnly: true)),
+                      Expanded(child: _buildInfoRow(Icons.work_outline, 'Current Position', student.currentPosition, _posCtrl)),
+                    ],
+                  ),
+
+                  const SizedBox(height: 40),
+
+                  // ACADEMIC INFO SECTION
+                  const Text('Academic Info', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF0054A6))),
+                  const Divider(thickness: 1.5, color: Color(0xFF0054A6)),
+                  const SizedBox(height: 16),
+
+                  Row(
+                    children: [
+                      Expanded(child: _buildInfoRow(Icons.class_outlined, 'Course', student.course, _courseCtrl)),
+                      Expanded(child: _buildInfoRow(Icons.school_outlined, 'Training Level', student.trainingLevel, _levelCtrl)),
+                    ],
+                  ),
+                  const SizedBox(height: 30),
+                  Row(
+                    children: [
+                      Expanded(child: _buildInfoRow(Icons.account_balance_outlined, 'Industry', student.industry, _industryCtrl)),
+                      Expanded(child: _buildInfoRow(Icons.cast_for_education, 'Type of Training', student.typeOfTraining, _typeCtrl)),
                     ],
                   ),
                   const SizedBox(height: 30),
                   Row(
                     children: [
                       Expanded(child: _buildInfoRow(Icons.star_outline, 'GPA', '${student.gpa}', null, isReadOnly: true)),
-                      Expanded(child: _buildInfoRow(Icons.badge_outlined, 'Student Code', student.studentCode, null, isReadOnly: true)),
+                      Expanded(child: _buildInfoRow(Icons.date_range, 'Start Date', student.startDate, _startCtrl, isDate: true)),
                     ],
                   ),
 
@@ -1810,10 +2878,10 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                       keyboardType: isDate ? TextInputType.datetime : TextInputType.text,
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.black),
                       decoration: InputDecoration(
-                        hintText: isDate ? 'dd/mm/yyyy' : '',
+                        hintText: isDate ? 'yyyy-mm-dd' : '',
                         contentPadding: const EdgeInsets.symmetric(vertical: 0, horizontal: 8),
                         border: const OutlineInputBorder(),
-                        suffixIcon: isDate ? IconButton(padding: EdgeInsets.zero, icon: const Icon(Icons.calendar_month, color: Color(0xFF0054A6), size: 18), onPressed: _selectDate) : null,
+                        suffixIcon: isDate ? IconButton(padding: EdgeInsets.zero, icon: const Icon(Icons.calendar_month, color: Color(0xFF0054A6), size: 18), onPressed: () => _selectDate(controller)) : null,
                       ),
                     ),
                   ),
