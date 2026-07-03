@@ -8,18 +8,8 @@ import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Import Firebase
-import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_auth/firebase_auth.dart';
-import 'firebase_options.dart';
-
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-
   runApp(
     MultiProvider(
       providers: [
@@ -60,7 +50,7 @@ class AcademicAdvisorApp extends StatelessWidget {
 }
 
 // ==========================================
-// CONSTANTS & CONFIG (LINK BACKEND RENDER)
+// CONSTANTS & CONFIG
 // ==========================================
 class ApiConfig {
   static const String baseUrl = 'https://academic-advisor-backend-j2w8.onrender.com/api/v1';
@@ -80,7 +70,6 @@ class Student {
   String role;
   String? avatarPath;
 
-  // CÁC TRƯỜNG THÔNG TIN MỚI DỰA THEO SWAGGER
   String placeOfBirth;
   String industry;
   String trainingLevel;
@@ -121,6 +110,24 @@ class DashboardStats {
       totalCredits: json['totalCreditsEarned'] ?? json['totalCredits'] ?? 0,
       completedCourses: json['creditsCompleted'] ?? json['completedCourses'] ?? 0,
       academicStanding: json['academicStanding'] ?? 'Chưa có',
+    );
+  }
+}
+
+class AiRecommendation {
+  final int id;
+  final String title;
+  final String description;
+  final String category;
+
+  AiRecommendation({required this.id, required this.title, required this.description, required this.category});
+
+  factory AiRecommendation.fromJson(Map<String, dynamic> json) {
+    return AiRecommendation(
+      id: json['id'] ?? 0,
+      title: json['title'] ?? 'Gợi ý học tập',
+      description: json['description'] ?? '',
+      category: json['category'] ?? 'Học thuật',
     );
   }
 }
@@ -235,12 +242,38 @@ class ForumPost {
   }
 }
 
+class ChatSession {
+  String id;
+  String title;
+  List<Map<String, dynamic>> messages;
+  DateTime updatedAt;
+
+  ChatSession({required this.id, required this.title, required this.messages, required this.updatedAt});
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'messages': messages,
+    'updatedAt': updatedAt.toIso8601String(),
+  };
+
+  factory ChatSession.fromJson(Map<String, dynamic> json) {
+    return ChatSession(
+      id: json['id'],
+      title: json['title'],
+      messages: List<Map<String, dynamic>>.from(json['messages']),
+      updatedAt: DateTime.parse(json['updatedAt']),
+    );
+  }
+}
+
 // ==========================================
-// PROVIDER (FIREBASE AUTH + BACKEND DB SYNC)
+// PROVIDER (BE JWT AUTH)
 // ==========================================
 class AuthProvider with ChangeNotifier {
   Student? _student;
   bool _isLoading = false;
+  String? _accessToken;
 
   List<AppNotification> _notifications = [];
 
@@ -248,191 +281,116 @@ class AuthProvider with ChangeNotifier {
   bool get isLoading => _isLoading;
   List<AppNotification> get notifications => _notifications;
   int get unreadNotifCount => _notifications.where((n) => !n.isRead).length;
+  String? get token => _accessToken;
 
-  bool get isAuthenticated => FirebaseAuth.instance.currentUser != null;
+  bool get isAuthenticated => _accessToken != null && _student != null;
 
-  AuthProvider() {
-    FirebaseAuth.instance.authStateChanges().listen((User? user) {
-      if (user != null) {
-        fetchPersonalInfo();
-      } else {
-        _student = null;
-        _notifications = [];
-        notifyListeners();
-      }
-    });
-  }
-
-  Future<int> _findBackendId(String email, String token) async {
+  Future<bool> refreshAccessToken() async {
     final prefs = await SharedPreferences.getInstance();
-    int? savedId = prefs.getInt('backend_id_$email');
-    if (savedId != null && savedId > 0) return savedId;
+    final refreshToken = prefs.getString('refresh_token');
+
+    if (refreshToken == null || refreshToken.isEmpty) return false;
 
     try {
-      List<Future<int>> tasks = [];
-      for (int i = 1; i <= 50; i++) {
-        tasks.add(() async {
-          try {
-            final res = await http.get(
-              Uri.parse('${ApiConfig.baseUrl}/students/$i/profile'),
-            ).timeout(const Duration(milliseconds: 1500));
-            if (res.statusCode == 200) {
-              final data = jsonDecode(utf8.decode(res.bodyBytes))['result'];
-              if (data != null && data['email'] != null && data['email'].toString().toLowerCase() == email.toLowerCase()) {
-                return data['id'] as int;
-              }
-            }
-          } catch (_) {}
-          return 0;
-        }());
-      }
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/auth/refreshtoken'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({"refreshToken": refreshToken})
+      ).timeout(const Duration(seconds: 15));
 
-      List<int> results = await Future.wait(tasks);
-      for (int id in results) {
-        if (id > 0) {
-          await prefs.setInt('backend_id_$email', id);
-          return id;
+      if (response.statusCode == 200) {
+        final result = jsonDecode(response.body)['result'];
+        _accessToken = result['accessToken'];
+        await prefs.setString('access_token', _accessToken!);
+        if (result['refreshToken'] != null) {
+          await prefs.setString('refresh_token', result['refreshToken']);
         }
+        return true;
       }
-    } catch (_) {}
-
-    return 0;
+    } catch (e) {
+      print("Refresh Token Lỗi: $e");
+    }
+    return false;
   }
 
-  Future<void> fetchPersonalInfo() async {
-    User? user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
-
-    String email = user.email ?? "Chưa có";
-    String autoStudentCode = (email != "Chưa có" && email.contains('@')) ? email.split('@')[0] : "1";
-    String? token = await user.getIdToken();
-
+  Future<void> checkAuth() async {
     final prefs = await SharedPreferences.getInstance();
-    int backendId = await _findBackendId(email, token ?? "");
+    _accessToken = prefs.getString('access_token');
+    int backendId = prefs.getInt('backend_id') ?? 0;
 
-    // Khởi tạo student với dữ liệu local trước
-    _student = Student(
-      id: backendId,
-      studentCode: autoStudentCode,
-      fullName: prefs.getString('name_$email') ?? user.displayName ?? "Chưa có",
-      email: email,
-      gpa: 0.0,
-      phone: prefs.getString('phone_$email') ?? "Chưa cập nhật",
-      dob: prefs.getString('dob_$email') ?? "2000-01-01",
-      avatarPath: user.photoURL,
-      placeOfBirth: prefs.getString('pob_$email') ?? "Chưa cập nhật",
-      industry: prefs.getString('industry_$email') ?? "IT",
-      trainingLevel: prefs.getString('level_$email') ?? "Đại học",
-      typeOfTraining: prefs.getString('type_$email') ?? "Chính quy",
-      currentPosition: prefs.getString('pos_$email') ?? "Sinh viên",
-      startDate: prefs.getString('start_$email') ?? "2024-01-01",
-      course: prefs.getString('course_$email') ?? "Chưa cập nhật",
-    );
+    if (_accessToken != null && _accessToken!.isNotEmpty && backendId > 0) {
+      await fetchPersonalInfo(backendId, _accessToken!);
+    } else {
+      _accessToken = null;
+    }
     notifyListeners();
+  }
 
-    if (backendId == 0) {
-      try {
-        var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/students'));
-        request.headers['Authorization'] = 'Bearer $token';
+  Future<void> fetchPersonalInfo(int backendId, String userToken) async {
+    try {
+      var response = await http.get(
+        Uri.parse('${ApiConfig.baseUrl}/students/$backendId/profile'),
+        headers: {'Authorization': 'Bearer $userToken'},
+      ).timeout(const Duration(seconds: 30));
 
-        Map<String, dynamic> studentData = {
-          'studentCode': autoStudentCode,
-          'fullName': _student!.fullName,
-          'email': email,
-          'dob': _student!.dob,
-          'phone': _student!.phone,
-          'placeOfBirth': _student!.placeOfBirth,
-          'industry': _student!.industry,
-          'trainingLevel': _student!.trainingLevel,
-          'typeOfTraining': _student!.typeOfTraining,
-          'currentPosition': _student!.currentPosition,
-          'startDate': _student!.startDate,
-          'avatarUrl': ''
-        };
-        request.fields['data'] = jsonEncode(studentData);
-
-        var streamedResponse = await request.send().timeout(const Duration(seconds: 15));
-        var response = await http.Response.fromStream(streamedResponse);
-
-        if (response.statusCode == 200 || response.statusCode == 201) {
-          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
-          if (data != null && data['id'] != null) {
-            backendId = data['id'];
-            _student!.id = backendId;
-            await prefs.setInt('backend_id_$email', backendId);
-          }
+      if (response.statusCode == 401) {
+        bool refreshed = await refreshAccessToken();
+        if (refreshed && _accessToken != null) {
+          response = await http.get(
+            Uri.parse('${ApiConfig.baseUrl}/students/$backendId/profile'),
+            headers: {'Authorization': 'Bearer $_accessToken'},
+          ).timeout(const Duration(seconds: 30));
         }
-      } catch (e) {
-        print("Auto-heal create student error: $e");
       }
-    }
 
-    _fetchNotifications();
-
-    if (backendId > 0) {
-      try {
-        final response = await http.get(
-          Uri.parse('${ApiConfig.baseUrl}/students/$backendId/profile'),
-          headers: {'Authorization': 'Bearer $token'},
-        ).timeout(const Duration(seconds: 10));
-
-        if (response.statusCode == 200) {
-          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
-          if (data != null) {
-            _student!.fullName = data['fullName'] ?? _student!.fullName;
-            _student!.phone = data['phone'] ?? _student!.phone;
-            _student!.dob = data['dob'] ?? _student!.dob;
-            _student!.studentCode = data['studentCode'] ?? _student!.studentCode;
-            _student!.placeOfBirth = data['placeOfBirth'] ?? _student!.placeOfBirth;
-            _student!.industry = data['industry'] ?? _student!.industry;
-            _student!.trainingLevel = data['trainingLevel'] ?? _student!.trainingLevel;
-            _student!.typeOfTraining = data['typeOfTraining'] ?? _student!.typeOfTraining;
-            _student!.currentPosition = data['currentPosition'] ?? _student!.currentPosition;
-            _student!.startDate = data['startDate'] ?? _student!.startDate;
-            _student!.course = data['course'] ?? _student!.course;
-            _student!.avatarPath = data['avatarUrl'] ?? user.photoURL;
-
-            await prefs.setString('name_$email', _student!.fullName);
-          }
-          notifyListeners();
+      if (response.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
+        if (data != null) {
+          _student = Student(
+            id: backendId,
+            studentCode: data['studentCode'] ?? "0000",
+            fullName: data['fullName'] ?? "Chưa cập nhật",
+            email: data['email'] ?? "Chưa cập nhật",
+            gpa: 0.0,
+            phone: data['phone'] ?? "Chưa cập nhật",
+            dob: data['dob'] ?? "2000-01-01",
+            placeOfBirth: data['placeOfBirth'] ?? "Chưa cập nhật",
+            industry: data['industry'] ?? "IT",
+            trainingLevel: data['trainingLevel'] ?? "Đại học",
+            typeOfTraining: data['typeOfTraining'] ?? "Chính quy",
+            currentPosition: data['currentPosition'] ?? "Sinh viên",
+            startDate: data['startDate'] ?? "2024-01-01",
+            course: data['course'] ?? "Chưa cập nhật",
+            avatarPath: data['avatarUrl'],
+          );
+          _fetchNotifications();
         }
-      } catch (e) {
-        print("Lỗi kết nối BE Profile: $e");
+      } else if (response.statusCode == 401) {
+        _accessToken = null;
+        _student = null;
       }
+    } catch (e) {
+      print("Lỗi kết nối BE Profile: $e");
     }
+    notifyListeners();
   }
 
   Future<void> _fetchNotifications() async {
-    if (_student == null) return;
+    if (_student == null || _accessToken == null) return;
+    try {
+      final response = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/notifications/${_student!.id}'),
+          headers: {'Authorization': 'Bearer $_accessToken'}
+      ).timeout(const Duration(seconds: 30));
 
-    final prefs = await SharedPreferences.getInstance();
-    List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
-    List<AppNotification> fetchedNotifs = [];
-
-    if (_student!.id > 0) {
-      try {
-        User? user = FirebaseAuth.instance.currentUser;
-        String? token = await user?.getIdToken();
-        final response = await http.get(
-            Uri.parse('${ApiConfig.baseUrl}/notifications/${_student!.id}'),
-            headers: {'Authorization': 'Bearer $token'}
-        ).timeout(const Duration(seconds: 10));
-
-        if (response.statusCode == 200) {
-          final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result'] ?? [];
-          fetchedNotifs = data.map((json) => AppNotification.fromJson(json)).toList();
-        }
-      } catch (e) {
-        print("Lỗi kéo Notification: $e");
+      if (response.statusCode == 200) {
+        final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result'] ?? [];
+        _notifications = data.map((json) => AppNotification.fromJson(json)).toList();
+        notifyListeners();
       }
+    } catch (e) {
+      print("Lỗi kéo Notification: $e");
     }
-
-    _notifications = fetchedNotifs.map((notif) {
-      if (readIds.contains(notif.id.toString())) notif.isRead = true;
-      return notif;
-    }).toList();
-
-    notifyListeners();
   }
 
   void markNotificationAsRead(int notifId) async {
@@ -441,38 +399,43 @@ class AuthProvider with ChangeNotifier {
       _notifications[index].isRead = true;
       notifyListeners();
 
-      if (_student != null) {
-        final prefs = await SharedPreferences.getInstance();
-        List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
-        if (!readIds.contains(notifId.toString())) {
-          readIds.add(notifId.toString());
-          await prefs.setStringList('read_notifs_${_student!.email}', readIds);
-        }
+      if (_accessToken != null) {
+        try {
+          http.put(
+              Uri.parse('${ApiConfig.baseUrl}/notifications/$notifId/read'),
+              headers: {'Authorization': 'Bearer $_accessToken'}
+          );
+        } catch (_) {}
       }
     }
   }
 
   void markAllNotificationsAsRead() async {
     if (_student == null) return;
-    final prefs = await SharedPreferences.getInstance();
-    List<String> readIds = prefs.getStringList('read_notifs_${_student!.email}') ?? [];
 
+    bool hasChanges = false;
     for (var notif in _notifications) {
-      notif.isRead = true;
-      if (!readIds.contains(notif.id.toString())) {
-        readIds.add(notif.id.toString());
+      if (!notif.isRead) {
+        notif.isRead = true;
+        hasChanges = true;
+        if (_accessToken != null) {
+          try {
+            http.put(
+                Uri.parse('${ApiConfig.baseUrl}/notifications/${notif.id}/read'),
+                headers: {'Authorization': 'Bearer $_accessToken'}
+            );
+          } catch (_) {}
+        }
       }
     }
-    await prefs.setStringList('read_notifs_${_student!.email}', readIds);
-    notifyListeners();
+
+    if (hasChanges) {
+      notifyListeners();
+    }
   }
 
-  // HÀM UPDATE PROFILE ĐÃ THÊM ĐẦY ĐỦ CÁC TRƯỜNG THEO SWAGGER
   Future<String?> updateStudentInfo(Map<String, String> data, String? avatarPath) async {
-    if (_student == null) return "Chưa tải xong dữ liệu";
-
-    User? user = FirebaseAuth.instance.currentUser;
-    if (user == null) return "Chưa đăng nhập";
+    if (_student == null || _accessToken == null) return "Chưa đăng nhập hoặc tải dữ liệu";
 
     _student!.fullName = data['fullName'] ?? _student!.fullName;
     _student!.phone = data['phone'] ?? _student!.phone;
@@ -486,57 +449,35 @@ class AuthProvider with ChangeNotifier {
     _student!.startDate = data['startDate'] ?? _student!.startDate;
     _student!.avatarPath = avatarPath ?? _student!.avatarPath;
 
-    if (_student!.fullName.isNotEmpty) await user.updateDisplayName(_student!.fullName);
-    if (avatarPath != null && avatarPath.isNotEmpty) await user.updatePhotoURL(avatarPath);
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('name_${user.email}', _student!.fullName);
-    await prefs.setString('phone_${user.email}', _student!.phone);
-    await prefs.setString('dob_${user.email}', _student!.dob);
-    await prefs.setString('pob_${user.email}', _student!.placeOfBirth);
-    await prefs.setString('course_${user.email}', _student!.course);
-
     notifyListeners();
 
-    if (_student!.id == 0) return "Lỗi: ID Sinh viên chưa được đồng bộ với Backend!";
-
     try {
-      String? token = await user.getIdToken();
-      Map<String, dynamic> bodyMap = {
+      final uri = Uri.parse('${ApiConfig.baseUrl}/students/${_student!.id}').replace(queryParameters: {
         'fullName': _student!.fullName,
-        'email': _student!.email,
-        'studentCode': _student!.studentCode,
         'phone': _student!.phone == 'Chưa cập nhật' ? '' : _student!.phone,
         'placeOfBirth': _student!.placeOfBirth,
         'industry': _student!.industry,
         'trainingLevel': _student!.trainingLevel,
         'typeOfTraining': _student!.typeOfTraining,
         'currentPosition': _student!.currentPosition,
-        'avatarUrl': _student!.avatarPath ?? '',
-      };
+        'dob': _student!.dob.contains(RegExp(r'\d{4}-\d{2}-\d{2}')) ? _student!.dob : "2000-01-01",
+        'startDate': _student!.startDate.contains(RegExp(r'\d{4}-\d{2}-\d{2}')) ? _student!.startDate : "2024-01-01",
+      });
 
-      if (_student!.dob.contains(RegExp(r'\d{4}-\d{2}-\d{2}'))) {
-        bodyMap['dob'] = _student!.dob;
-      } else {
-        bodyMap['dob'] = "2000-01-01";
+      var request = http.MultipartRequest('PUT', uri);
+      request.headers['Authorization'] = 'Bearer $_accessToken';
+
+      if (avatarPath != null && avatarPath.isNotEmpty && !avatarPath.startsWith('http')) {
+        request.files.add(await http.MultipartFile.fromPath('avatar', avatarPath));
       }
 
-      if (_student!.startDate.contains(RegExp(r'\d{4}-\d{2}-\d{2}'))) {
-        bodyMap['startDate'] = _student!.startDate;
-      } else {
-        bodyMap['startDate'] = "2024-01-01";
-      }
+      var streamedResponse = await request.send().timeout(const Duration(seconds: 30));
 
-      final response = await http.put(
-          Uri.parse('${ApiConfig.baseUrl}/students/${_student!.id}'),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json; charset=UTF-8'},
-          body: jsonEncode(bodyMap)
-      ).timeout(const Duration(seconds: 10));
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
+      if (streamedResponse.statusCode == 200 || streamedResponse.statusCode == 201) {
         return null;
       } else {
-        return "Cập nhật thất bại (Lỗi BE ${response.statusCode}: ${response.body})";
+        final respStr = await streamedResponse.stream.bytesToString();
+        return "Cập nhật thất bại (Lỗi BE ${streamedResponse.statusCode}: $respStr)";
       }
     } catch (e) {
       return "Đã lưu vào máy! (Lỗi kết nối mạng)";
@@ -547,22 +488,41 @@ class AuthProvider with ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
-      await FirebaseAuth.instance.signInWithEmailAndPassword(email: email.trim(), password: password.trim());
-      _isLoading = false;
-      notifyListeners();
-      return null;
-    } on FirebaseAuthException catch (e) {
-      _isLoading = false;
-      notifyListeners();
-      if (e.code == 'user-not-found') return 'Không tìm thấy email này.';
-      if (e.code == 'wrong-password') return 'Sai mật khẩu.';
-      if (e.code == 'invalid-email') return 'Định dạng email không hợp lệ.';
-      if (e.code == 'invalid-credential') return 'Thông tin đăng nhập không chính xác.';
-      return 'Lỗi đăng nhập: ${e.message}';
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/auth/login'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({"email": email.trim(), "password": password.trim()})
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200) {
+        final result = jsonDecode(utf8.decode(response.bodyBytes))['result'];
+        _accessToken = result['token'];
+        int backendId = result['id'];
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('access_token', _accessToken!);
+        await prefs.setString('refresh_token', result['refreshToken'] ?? '');
+        await prefs.setInt('backend_id', backendId);
+
+        await fetchPersonalInfo(backendId, _accessToken!);
+
+        _isLoading = false;
+        notifyListeners();
+        return null;
+      } else {
+        _isLoading = false;
+        notifyListeners();
+        try {
+          final errorData = jsonDecode(utf8.decode(response.bodyBytes));
+          return errorData['message'] ?? 'Sai email hoặc mật khẩu.';
+        } catch(_) {
+          return 'Sai email hoặc mật khẩu (Lỗi ${response.statusCode})';
+        }
+      }
     } catch (e) {
       _isLoading = false;
       notifyListeners();
-      return 'Có lỗi xảy ra. Vui lòng thử lại.';
+      return 'Lỗi kết nối máy chủ. Backend có thể đang ngủ, vui lòng thử lại sau 30s.';
     }
   }
 
@@ -570,89 +530,123 @@ class AuthProvider with ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
-      String todayDate = DateTime.now().toIso8601String().split('T')[0]; // LẤY NGÀY HIỆN TẠI
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('name_${email.trim()}', fullName);
-      await prefs.setString('phone_${email.trim()}', 'Chưa cập nhật');
-      await prefs.setString('dob_${email.trim()}', '2000-01-01');
-      await prefs.setString('start_${email.trim()}', todayDate);
-
-      UserCredential userCredential = await FirebaseAuth.instance.createUserWithEmailAndPassword(email: email.trim(), password: password.trim());
-      await userCredential.user?.updateDisplayName(fullName);
-
       String autoCode = email.contains('@') ? email.split('@')[0] : "00000000";
       if (int.tryParse(autoCode) == null) {
         autoCode = DateTime.now().millisecondsSinceEpoch.toString().substring(5);
       }
 
-      String? token = await userCredential.user?.getIdToken();
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/auth/register'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({
+            "email": email.trim(),
+            "password": password.trim(),
+            "fullName": fullName.trim(),
+            "studentCode": autoCode
+          })
+      ).timeout(const Duration(seconds: 45));
 
-      try {
-        var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/students'));
-        request.headers['Authorization'] = 'Bearer ${token ?? ''}';
-
-        Map<String, dynamic> studentData = {
-          'studentCode': autoCode,
-          'fullName': fullName,
-          'email': email,
-          'dob': '2000-01-01',
-          'phone': 'Chưa có',
-          'placeOfBirth': 'Chưa có',
-          'industry': 'Công nghệ thông tin',
-          'trainingLevel': 'Đại học',
-          'typeOfTraining': 'Chính quy',
-          'currentPosition': 'Sinh viên',
-          'startDate': todayDate,
-          'avatarUrl': ''
-        };
-
-        request.fields['data'] = jsonEncode(studentData);
-
-        var streamedResponse = await request.send().timeout(const Duration(seconds: 15));
-        var response = await http.Response.fromStream(streamedResponse);
-
-        if (response.statusCode == 200 || response.statusCode == 201) {
-          final data = jsonDecode(utf8.decode(response.bodyBytes))['result'];
-          if (data != null && data['id'] != null) {
-            await prefs.setInt('backend_id_$email', data['id']);
-          }
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return await login(email, password);
+      } else {
+        _isLoading = false;
+        notifyListeners();
+        try {
+          final errorData = jsonDecode(utf8.decode(response.bodyBytes));
+          return errorData['message'] ?? 'Đăng ký thất bại. Email có thể đã tồn tại.';
+        } catch(_) {
+          return 'Đăng ký thất bại (Lỗi ${response.statusCode})';
         }
-      } catch (e) {
-        print("Lỗi kết nối mạng lúc Đăng ký: $e");
       }
-
-      _isLoading = false;
-      notifyListeners();
-      return null;
-    } on FirebaseAuthException catch (e) {
-      _isLoading = false;
-      notifyListeners();
-      if (e.code == 'weak-password') return 'Mật khẩu quá yếu.';
-      if (e.code == 'email-already-in-use') return 'Email này đã được sử dụng.';
-      return 'Lỗi đăng ký Firebase: ${e.message}';
     } catch (e) {
       _isLoading = false;
       notifyListeners();
-      return null;
+      return 'Lỗi kết nối máy chủ. Vui lòng thử lại.';
     }
-  }
-
-  Future<void> logout() async {
-    await FirebaseAuth.instance.signOut();
   }
 
   Future<String?> forgotPassword(String email) async {
     try {
-      await FirebaseAuth.instance.sendPasswordResetEmail(email: email.trim());
-      return null;
-    } on FirebaseAuthException catch (e) {
-      if (e.code == 'user-not-found') return 'Không tìm thấy tài khoản với email này.';
-      if (e.code == 'invalid-email') return 'Định dạng email không hợp lệ.';
-      return 'Lỗi: ${e.message}';
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/auth/forgot-password'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({"email": email.trim()})
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        try {
+          final data = jsonDecode(utf8.decode(response.bodyBytes));
+          if (data['code'] != null && data['code'] != 200 && data['code'] != 201) {
+            return data['message'] ?? 'Lỗi không xác định từ Backend.';
+          }
+        } catch (_) {}
+        return null;
+      } else {
+        if (response.statusCode == 404) return "Email không tồn tại trong hệ thống.";
+        try {
+          final errorData = jsonDecode(utf8.decode(response.bodyBytes));
+          return errorData['message'] ?? errorData['error'] ?? 'Không thể gửi email khôi phục.';
+        } catch(_) {
+          return 'Lỗi yêu cầu gửi mail (Mã ${response.statusCode})';
+        }
+      }
     } catch (e) {
-      return 'Đã xảy ra lỗi. Vui lòng thử lại.';
+      return 'Lỗi kết nối máy chủ.';
     }
+  }
+
+  Future<String?> resetPassword(String token, String newPassword) async {
+    try {
+      final response = await http.post(
+          Uri.parse('${ApiConfig.baseUrl}/auth/reset-password'),
+          headers: {'Content-Type': 'application/json; charset=UTF-8'},
+          body: jsonEncode({"token": token.trim(), "newPassword": newPassword.trim()})
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        try {
+          final data = jsonDecode(utf8.decode(response.bodyBytes));
+          if (data['code'] != null && data['code'] != 200 && data['code'] != 201) {
+            return data['message'] ?? 'Đặt lại mật khẩu thất bại.';
+          }
+        } catch (_) {}
+        return null;
+      } else {
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          return 'Mã xác nhận (Token) không chính xác hoặc đã hết hạn!';
+        }
+        try {
+          final errorData = jsonDecode(utf8.decode(response.bodyBytes));
+          return errorData['message'] ?? errorData['error'] ?? 'Đặt lại mật khẩu thất bại.';
+        } catch(_) {
+          return 'Lỗi Server (Mã ${response.statusCode})';
+        }
+      }
+    } catch (e) {
+      return 'Lỗi kết nối máy chủ.';
+    }
+  }
+
+  Future<void> logout() async {
+    if (_accessToken != null) {
+      try {
+        await http.post(
+            Uri.parse('${ApiConfig.baseUrl}/auth/logout'),
+            headers: {'Authorization': 'Bearer $_accessToken'}
+        ).timeout(const Duration(seconds: 10));
+      } catch (_) {}
+    }
+
+    _accessToken = null;
+    _student = null;
+    _notifications = [];
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('access_token');
+    await prefs.remove('refresh_token');
+    await prefs.remove('backend_id');
+
+    notifyListeners();
   }
 }
 
@@ -676,13 +670,16 @@ class _SplashScreenState extends State<SplashScreen> {
 
   void _checkLogin() async {
     final auth = Provider.of<AuthProvider>(context, listen: false);
-    await Future.delayed(const Duration(milliseconds: 1500));
+    await auth.checkAuth();
+    await Future.delayed(const Duration(milliseconds: 1000));
     if (!mounted) return;
 
+    // Đã đăng nhập -> Màn hình chính có Bottom Navigation
     if (auth.isAuthenticated) {
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const MainNavScreen()));
     } else {
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+      // Chưa đăng nhập -> Vào màn hình Chat (Guest)
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ChatbotGuestScreen()));
     }
   }
 
@@ -740,7 +737,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     if (!mounted) return;
     if (error == null) {
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const MainNavScreen()));
+      Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const MainNavScreen()), (route) => false);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.red));
     }
@@ -751,6 +748,11 @@ class _LoginScreenState extends State<LoginScreen> {
     final auth = Provider.of<AuthProvider>(context);
     return Scaffold(
       backgroundColor: Colors.white,
+      appBar: AppBar(
+        backgroundColor: Colors.white, elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.black),
+        leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -823,7 +825,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     if (!mounted) return;
     if (error == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đăng ký thành công! Đang lấy dữ liệu Backend...'), backgroundColor: Colors.green));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đăng ký và Đăng nhập thành công!'), backgroundColor: Colors.green));
       Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const MainNavScreen()), (route) => false);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.red));
@@ -889,8 +891,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     setState(() => _isLoading = false);
 
     if (error == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã gửi email khôi phục mật khẩu! Vui lòng kiểm tra hộp thư của bạn.'), backgroundColor: Colors.green));
-      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã gửi yêu cầu khôi phục mật khẩu! Vui lòng kiểm tra hộp thư.'), backgroundColor: Colors.green));
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const ResetPasswordScreen()));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.red));
     }
@@ -914,6 +916,74 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             _isLoading
                 ? const CircularProgressIndicator(color: Color(0xFF0054A6))
                 : SizedBox(width: double.infinity, height: 48, child: ElevatedButton(onPressed: _handleReset, child: const Text('Send Reset Link', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w400)))),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ResetPasswordScreen extends StatefulWidget {
+  const ResetPasswordScreen({super.key});
+
+  @override
+  State<ResetPasswordScreen> createState() => _ResetPasswordScreenState();
+}
+
+class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
+  final _tokenController = TextEditingController();
+  final _newPasswordController = TextEditingController();
+  bool _isLoading = false;
+
+  void _handleConfirm() async {
+    if (_tokenController.text.isEmpty || _newPasswordController.text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Vui lòng nhập Token và Mật khẩu mới!'), backgroundColor: Colors.red));
+      return;
+    }
+
+    final pwd = _newPasswordController.text;
+    if (pwd.length < 6 || !RegExp(r'(?=.*[a-zA-Z])(?=.*\d)').hasMatch(pwd)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Mật khẩu mới phải có ít nhất 6 ký tự, bao gồm cả chữ và số!'),
+          backgroundColor: Colors.red));
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    String? error = await Provider.of<AuthProvider>(context, listen: false).resetPassword(_tokenController.text, pwd);
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+
+    if (error == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đổi mật khẩu thành công! Vui lòng đăng nhập lại.'), backgroundColor: Colors.green));
+      Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const LoginScreen()), (route) => false);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error), backgroundColor: Colors.red));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.white,
+      appBar: AppBar(backgroundColor: Colors.white, elevation: 0, iconTheme: const IconThemeData(color: Colors.black)),
+      body: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 40.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            const SizedBox(height: 40),
+            const Text('Reset Password', textAlign: TextAlign.center, style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: Color(0xFF0054A6), letterSpacing: -0.02, height: 1.1)),
+            const SizedBox(height: 20),
+            const Text('Nhập mã Token bạn nhận được trong email và mật khẩu mới.', textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
+            const SizedBox(height: 30),
+            figmaTextField('Mã xác nhận (Token)', _tokenController),
+            const SizedBox(height: 20),
+            figmaTextField('Mật khẩu mới', _newPasswordController, isPassword: true),
+            const SizedBox(height: 40),
+            _isLoading
+                ? const CircularProgressIndicator(color: Color(0xFF0054A6))
+                : SizedBox(width: double.infinity, height: 48, child: ElevatedButton(onPressed: _handleConfirm, child: const Text('Confirm Reset', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w400)))),
           ],
         ),
       ),
@@ -1006,6 +1076,7 @@ class MainNavScreen extends StatefulWidget {
 class _MainNavScreenState extends State<MainNavScreen> {
   int _currentIndex = 0;
   final List<Widget> _pages = [
+    const ChatbotScreen(),
     const HomeScreen(),
     const ForumScreen(),
   ];
@@ -1021,8 +1092,9 @@ class _MainNavScreenState extends State<MainNavScreen> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
           children: [
-            _buildNavItem(Icons.home, 'Home', 0),
-            _buildNavItem(Icons.forum_outlined, 'Forum', 1),
+            _buildNavItem(Icons.auto_awesome, 'AI Chat', 0),
+            _buildNavItem(Icons.home, 'Home', 1),
+            _buildNavItem(Icons.forum_outlined, 'Forum', 2),
           ],
         ),
       ),
@@ -1058,6 +1130,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   DashboardStats? _stats;
+  List<AiRecommendation> _recommendations = [];
   bool _isLoading = true;
   String _errorMsg = "";
 
@@ -1068,29 +1141,50 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _fetchDashboardData() async {
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
-    if (studentId == 0) {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+    final token = auth.token;
+
+    if (studentId == 0 || token == null) {
       if (mounted) setState(() {
-        _errorMsg = "Lỗi lấy dữ liệu Tiến độ: Chưa đồng bộ được ID từ Backend.";
+        _errorMsg = "Lỗi lấy dữ liệu: Vui lòng đăng nhập lại.";
         _isLoading = false;
       });
       return;
     }
 
     try {
-      final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/academic/$studentId/progress'),
-      ).timeout(const Duration(seconds: 10));
+      final resProgress = await http.get(
+          Uri.parse('${ApiConfig.baseUrl}/academic/$studentId/progress'),
+          headers: {'Authorization': 'Bearer $token'}
+      ).timeout(const Duration(seconds: 45));
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(utf8.decode(response.bodyBytes));
-        if (mounted) setState(() { _stats = DashboardStats.fromJson(data['result']); _isLoading = false; });
+      if (resProgress.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(resProgress.bodyBytes));
+        if (mounted) setState(() { _stats = DashboardStats.fromJson(data['result']); });
       } else {
         if (mounted) setState(() {
           _stats = DashboardStats(totalCredits: 0, completedCourses: 0, academicStanding: "Tân sinh viên");
-          _isLoading = false;
         });
       }
+
+      try {
+        final resRec = await http.get(
+            Uri.parse('${ApiConfig.baseUrl}/recommendations/$studentId'),
+            headers: {'Authorization': 'Bearer $token'}
+        ).timeout(const Duration(seconds: 30));
+
+        if (resRec.statusCode == 200) {
+          final List<dynamic> recData = jsonDecode(utf8.decode(resRec.bodyBytes))['result'] ?? [];
+          if (mounted) setState(() {
+            _recommendations = recData.map((json) => AiRecommendation.fromJson(json)).toList();
+          });
+        }
+      } catch (e) {
+        print("Không thể lấy recommendations: $e");
+      }
+
+      if (mounted) setState(() { _isLoading = false; });
     } catch (e) {
       if (mounted) setState(() { _errorMsg = "Mất kết nối mạng hoặc Backend lỗi."; _isLoading = false; });
     }
@@ -1101,12 +1195,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFD9D9D9),
       appBar: const CustomAppBar(),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatbotScreen())),
-        backgroundColor: const Color(0xFF0054A6),
-        icon: const Icon(Icons.auto_awesome, color: Colors.white),
-        label: const Text('Hỏi AI', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFF0054A6)))
           : _errorMsg.isNotEmpty
@@ -1143,6 +1231,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const SizedBox(height: 20),
+
           Container(
             decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(10)),
             padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 20),
@@ -1153,9 +1242,14 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 8),
                 const Text('AI-powered suggestions based on your progress and goals', style: TextStyle(fontSize: 14, color: Colors.black54)),
                 const SizedBox(height: 24),
-                _buildAiCard('Explore Advanced Data Science Courses', 'Based on your ML foundation, consider taking Advanced Statistics and Deep Learning courses.', Icons.school, const Color(0xFF0054A6)),
-                const SizedBox(height: 16),
-                _buildAiCard('Connect with Industry Mentors', 'Join discussion forums to network with AI professionals.', Icons.people, const Color(0xFF10B981)),
+
+                if (_recommendations.isEmpty)
+                  const Center(child: Text("Đang cập nhật gợi ý cho bạn...", style: TextStyle(color: Colors.black54, fontStyle: FontStyle.italic)))
+                else
+                  ..._recommendations.map((rec) => Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: _buildAiCard(rec.title, rec.description, Icons.school, const Color(0xFF0054A6)),
+                  )),
               ],
             ),
           ),
@@ -1199,9 +1293,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-// ==========================================
-// MÀN HÌNH DIỄN ĐÀN (FORUM SCREEN)
-// ==========================================
 class ForumScreen extends StatefulWidget {
   const ForumScreen({super.key});
 
@@ -1226,12 +1317,16 @@ class _ForumScreenState extends State<ForumScreen> {
 
   Future<void> _fetchPosts() async {
     setState(() { _isLoading = true; _errorMsg = ""; });
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+    final token = auth.token;
 
     try {
       final response = await http.get(
         Uri.parse('${ApiConfig.baseUrl}/forums/feed?studentId=$studentId&page=0&size=20'),
-      ).timeout(const Duration(seconds: 15));
+        headers: token != null ? {'Authorization': 'Bearer $token'} : {},
+      ).timeout(const Duration(seconds: 45));
 
       if (response.statusCode == 200) {
         final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result']['content'] ?? [];
@@ -1276,13 +1371,11 @@ class _ForumScreenState extends State<ForumScreen> {
     }
   }
 
-  // THAY ĐỔI Ở ĐÂY: Thêm setState(() {}) khi trở về từ màn hình Chi Tiết Bài Viết
   void _viewPostDetail(ForumPost post) async {
     final result = await Navigator.push(context, MaterialPageRoute(builder: (_) => PostDetailScreen(post: post)));
     if (result == "deleted") {
       _fetchPosts();
     } else {
-      // Cập nhật lại UI sau khi quay lại để làm mới trạng thái Like / Bình luận
       setState(() {});
     }
   }
@@ -1294,12 +1387,6 @@ class _ForumScreenState extends State<ForumScreen> {
     return Scaffold(
       backgroundColor: const Color(0xFFD9D9D9),
       appBar: const CustomAppBar(),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatbotScreen())),
-        backgroundColor: const Color(0xFF0054A6),
-        icon: const Icon(Icons.auto_awesome, color: Colors.white),
-        label: const Text('Hỏi AI', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator(color: Color(0xFF0054A6)))
           : ListView(
@@ -1425,13 +1512,19 @@ class _ForumScreenState extends State<ForumScreen> {
             const SizedBox(height: 16),
             Row(
               children: [
-                ...post.tags.map((tag) => Container(
-                  margin: const EdgeInsets.only(right: 8),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(color: const Color(0xFFE6F0FA), borderRadius: BorderRadius.circular(4)),
-                  child: Text(tag, style: const TextStyle(fontSize: 11, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
-                )),
-                const Spacer(),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: post.tags.map((tag) => Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(color: const Color(0xFFE6F0FA), borderRadius: BorderRadius.circular(4)),
+                        child: Text(tag, style: const TextStyle(fontSize: 11, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
+                      )).toList(),
+                    ),
+                  ),
+                ),
                 Icon(post.isLikedLocally ? Icons.thumb_up : Icons.thumb_up_alt_outlined, size: 16, color: post.isLikedLocally ? const Color(0xFF0054A6) : Colors.black54),
                 const SizedBox(width: 4),
                 Text('${post.upvotes}', style: const TextStyle(color: Colors.black54, fontSize: 13, fontWeight: FontWeight.bold)),
@@ -1491,20 +1584,18 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     String tagsString = parsedTags.join(', ');
 
     final studentId = auth.student?.id ?? 0;
+    final token = auth.token;
 
-    if (studentId == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID trên Server. Vui lòng đăng xuất và đăng nhập lại để lấy ID.'), backgroundColor: Colors.red));
+    if (studentId == 0 || token == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa đăng nhập hợp lệ.'), backgroundColor: Colors.red));
       setState(() => _isSubmitting = false);
       return;
     }
 
     try {
-      User? fbUser = FirebaseAuth.instance.currentUser;
-      String? token = await fbUser?.getIdToken();
-
       if (_selectedImage != null) {
         var request = http.MultipartRequest('POST', Uri.parse('${ApiConfig.baseUrl}/forums/posts'));
-        request.headers['Authorization'] = 'Bearer ${token ?? ''}';
+        request.headers['Authorization'] = 'Bearer $token';
 
         request.fields['forumId'] = '1';
         request.fields['studentId'] = studentId.toString();
@@ -1513,7 +1604,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         request.fields['tags'] = tagsString;
         request.files.add(await http.MultipartFile.fromPath('image', _selectedImage!.path));
 
-        var streamedResponse = await request.send().timeout(const Duration(seconds: 20));
+        var streamedResponse = await request.send().timeout(const Duration(seconds: 45));
         if (streamedResponse.statusCode == 200 || streamedResponse.statusCode == 201) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã đăng bài viết kèm ảnh!'), backgroundColor: Colors.green));
           if (mounted) Navigator.pop(context, true);
@@ -1523,7 +1614,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
       } else {
         final response = await http.post(
             Uri.parse('${ApiConfig.baseUrl}/forums/posts-simple'),
-            headers: {'Authorization': 'Bearer ${token ?? ''}', 'Content-Type': 'application/json; charset=UTF-8'},
+            headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json; charset=UTF-8'},
             body: jsonEncode({
               "forumId": 1,
               "studentId": studentId,
@@ -1531,7 +1622,7 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
               "content": _contentCtrl.text.trim(),
               "tags": tagsString
             })
-        ).timeout(const Duration(seconds: 15));
+        ).timeout(const Duration(seconds: 45));
 
         if (response.statusCode == 200 || response.statusCode == 201) {
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã đăng bài viết!'), backgroundColor: Colors.green));
@@ -1648,7 +1739,6 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   bool _isLoadingComments = true;
   bool _isSubmittingComment = false;
 
-  // XỬ LÝ REPLY (TRẢ LỜI)
   int? _replyingToId;
   String? _replyingToName;
 
@@ -1672,13 +1762,15 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _checkIfLiked() async {
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
-    if (studentId == 0) return;
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+    if (studentId == 0 || auth.token == null) return;
 
     try {
       final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/is-liked?studentId=$studentId'),
-      ).timeout(const Duration(seconds: 10));
+          Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/is-liked?studentId=$studentId'),
+          headers: {'Authorization': 'Bearer ${auth.token}'}
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -1695,10 +1787,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _fetchLikesCount() async {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
     try {
       final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/likes-count'),
-      ).timeout(const Duration(seconds: 10));
+          Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/likes-count'),
+          headers: auth.token != null ? {'Authorization': 'Bearer ${auth.token}'} : {}
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -1715,10 +1809,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _fetchComments() async {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
     try {
       final response = await http.get(
-        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/comments'),
-      ).timeout(const Duration(seconds: 10));
+          Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/comments'),
+          headers: auth.token != null ? {'Authorization': 'Bearer ${auth.token}'} : {}
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         final List<dynamic> data = jsonDecode(utf8.decode(response.bodyBytes))['result']['content'] ?? [];
@@ -1737,8 +1833,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   void _deletePost() async {
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
-    if (studentId == 0) return;
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+    if (studentId == 0 || auth.token == null) return;
 
     bool confirm = await showDialog(
       context: context,
@@ -1755,12 +1852,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (!confirm) return;
 
     try {
-      User? user = FirebaseAuth.instance.currentUser;
-      String? token = await user?.getIdToken();
       final response = await http.delete(
         Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}?authorId=$studentId'),
-        headers: {'Authorization': 'Bearer ${token ?? ''}'},
-      ).timeout(const Duration(seconds: 10));
+        headers: {'Authorization': 'Bearer ${auth.token}'},
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã xóa bài viết!'), backgroundColor: Colors.green));
@@ -1774,8 +1869,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   void _deleteComment(int commentId) async {
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
-    if (studentId == 0) return;
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+    if (studentId == 0 || auth.token == null) return;
 
     bool confirm = await showDialog(
       context: context,
@@ -1792,12 +1888,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (!confirm) return;
 
     try {
-      User? user = FirebaseAuth.instance.currentUser;
-      String? token = await user?.getIdToken();
       final response = await http.delete(
         Uri.parse('${ApiConfig.baseUrl}/forums/comments/$commentId?authorId=$studentId'),
-        headers: {'Authorization': 'Bearer ${token ?? ''}'},
-      ).timeout(const Duration(seconds: 10));
+        headers: {'Authorization': 'Bearer ${auth.token}'},
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         setState(() {
@@ -1817,10 +1911,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (_isLiking) return;
     _isLiking = true;
 
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
-    if (studentId == 0) {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
+
+    if (studentId == 0 || auth.token == null) {
       _isLiking = false;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID từ BE, không thể Thích.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa đăng nhập, không thể Thích.')));
       return;
     }
 
@@ -1833,7 +1929,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
     try {
       final response = await http.post(
-        Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/like?studentId=$studentId'),
+          Uri.parse('${ApiConfig.baseUrl}/forums/posts/${widget.post.id}/like?studentId=$studentId'),
+          headers: {'Authorization': 'Bearer ${auth.token}'}
       );
       if (response.statusCode != 200) {
         if (mounted) {
@@ -1883,18 +1980,15 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     final content = _commentCtrl.text.trim();
     setState(() => _isSubmittingComment = true);
 
-    final studentId = Provider.of<AuthProvider>(context, listen: false).student?.id ?? 0;
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final studentId = auth.student?.id ?? 0;
 
-    if (studentId == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa có ID từ Backend, không thể bình luận!'), backgroundColor: Colors.red));
+    if (studentId == 0 || auth.token == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Lỗi: Bạn chưa đăng nhập, không thể bình luận!'), backgroundColor: Colors.red));
       setState(() => _isSubmittingComment = false);
       return;
     }
 
-    User? user = FirebaseAuth.instance.currentUser;
-    String? token = await user?.getIdToken();
-
-    // GỌI API THỰC TẾ CHO TEXT COMMENT VÀ REPLY
     try {
       Map<String, dynamic> requestBody = {
         "postId": int.parse(widget.post.id),
@@ -1908,17 +2002,16 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
       final response = await http.post(
           Uri.parse('${ApiConfig.baseUrl}/forums/comments'),
-          headers: {'Authorization': 'Bearer ${token ?? ''}', 'Content-Type': 'application/json; charset=UTF-8'},
+          headers: {'Authorization': 'Bearer ${auth.token}', 'Content-Type': 'application/json; charset=UTF-8'},
           body: jsonEncode(requestBody)
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200 || response.statusCode == 201) {
         setState(() {
-          // Bổ sung vào list trên màn hình
           _comments.insert(0, ForumComment(
               id: jsonDecode(utf8.decode(response.bodyBytes))['result']['id'] ?? 999,
               authorId: studentId,
-              authorName: user?.displayName ?? 'Bạn',
+              authorName: auth.student?.fullName ?? 'Bạn',
               content: content,
               timeAgo: 'Vừa xong'
           ));
@@ -1926,7 +2019,6 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           widget.post.comments++;
         });
 
-        // MOCK NOTIFICATION GỬI CHO NGƯỜI ĐƯỢC TAG NẾU CÓ REPLY
         if (_replyingToName != null) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã gửi thông báo tag tên đến @_replyingToName!'), backgroundColor: Colors.green));
         }
@@ -2001,8 +2093,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                         borderRadius: BorderRadius.circular(8),
                         child: Image.network(
                           widget.post.imageUrl!,
-                          fit: BoxFit.contain,
+                          fit: BoxFit.cover,
                           width: double.infinity,
+                          height: 250,
                           errorBuilder: (context, error, stackTrace) => const SizedBox(),
                         ),
                       ),
@@ -2010,9 +2103,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
                   const SizedBox(height: 24),
 
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: widget.post.tags.map((tag) => Container(
-                      margin: const EdgeInsets.only(right: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                       decoration: BoxDecoration(color: const Color(0xFFE6F0FA), borderRadius: BorderRadius.circular(4)),
                       child: Text(tag, style: const TextStyle(fontSize: 12, color: Color(0xFF0054A6), fontWeight: FontWeight.bold)),
@@ -2076,7 +2170,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                   Row(
                                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Text(c.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                                      Expanded(child: Text(c.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13), overflow: TextOverflow.ellipsis)),
                                       Row(
                                         children: [
                                           Text(c.timeAgo, style: const TextStyle(fontSize: 11, color: Colors.black45)),
@@ -2094,7 +2188,6 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                   const SizedBox(height: 4),
                                   Text(c.content, style: const TextStyle(fontSize: 14)),
 
-                                  // Nút Trả Lời
                                   Padding(
                                     padding: const EdgeInsets.only(top: 4.0),
                                     child: GestureDetector(
@@ -2118,7 +2211,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                                                 Row(
                                                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                                                   children: [
-                                                    Text(r.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.black54)),
+                                                    Expanded(child: Text(r.authorName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.black54), overflow: TextOverflow.ellipsis)),
                                                     if (r.authorId == currentStudentId)
                                                       GestureDetector(
                                                         onTap: () => _deleteComment(r.id),
@@ -2145,7 +2238,6 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             ),
           ),
 
-          // KHUNG NHẬP COMMENT CHỈ TEXT & REPLY
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -2161,8 +2253,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                       padding: const EdgeInsets.only(bottom: 8.0),
                       child: Row(
                         children: [
-                          Text('Đang trả lời @$_replyingToName', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0054A6))),
-                          const Spacer(),
+                          Expanded(child: Text('Đang trả lời @$_replyingToName', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0054A6)), overflow: TextOverflow.ellipsis)),
                           GestureDetector(onTap: _cancelReply, child: const Icon(Icons.close, size: 16, color: Colors.black54))
                         ],
                       ),
@@ -2204,7 +2295,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 }
 
 // ==========================================
-// 7. MÀN HÌNH CHATBOT NATIVE (GỌI API LIGHTRAG)
+// 7. MÀN HÌNH CHATBOT (DÀNH CHO THÀNH VIÊN ĐÃ ĐĂNG NHẬP)
 // ==========================================
 class ChatbotScreen extends StatefulWidget {
   const ChatbotScreen({super.key});
@@ -2214,18 +2305,86 @@ class ChatbotScreen extends StatefulWidget {
 }
 
 class _ChatbotScreenState extends State<ChatbotScreen> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _chatController = TextEditingController();
-  final List<Map<String, dynamic>> _messages = [
-    {"isUser": false, "text": "Xin chào! Mình là AI Advisor. Bạn có câu hỏi gì cần hỗ trợ không?"}
-  ];
+
+  List<Map<String, dynamic>> _messages = [];
   bool _isTyping = false;
 
-  // HÀM MỚI: Parse Markdown cơ bản (Chuyển **text** thành chữ in đậm và # thành Tiêu đề)
+  List<ChatSession> _chatHistory = [];
+  String? _currentSessionId;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadChatHistory();
+  }
+
+  Future<void> _loadChatHistory() async {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final prefs = await SharedPreferences.getInstance();
+    final String? historyJson = prefs.getString('chat_history_${auth.student?.id}');
+
+    if (historyJson != null) {
+      final List<dynamic> decodedList = jsonDecode(historyJson);
+      setState(() {
+        _chatHistory = decodedList.map((item) => ChatSession.fromJson(item)).toList();
+        _chatHistory.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      });
+    }
+  }
+
+  Future<void> _saveChatHistory() async {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    final prefs = await SharedPreferences.getInstance();
+    final String encodedList = jsonEncode(_chatHistory.map((s) => s.toJson()).toList());
+    await prefs.setString('chat_history_${auth.student?.id}', encodedList);
+  }
+
+  void _createNewSession() {
+    setState(() {
+      _currentSessionId = null;
+      _messages = [];
+    });
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      Navigator.pop(context);
+    }
+  }
+
+  void _loadSession(String sessionId) {
+    final session = _chatHistory.firstWhere((s) => s.id == sessionId);
+    setState(() {
+      _currentSessionId = session.id;
+      _messages = List<Map<String, dynamic>>.from(session.messages);
+    });
+    Navigator.pop(context);
+  }
+
+  void _updateCurrentSession(String userText) {
+    if (_currentSessionId == null) {
+      _currentSessionId = DateTime.now().millisecondsSinceEpoch.toString();
+      final newSession = ChatSession(
+          id: _currentSessionId!,
+          title: userText.length > 25 ? '${userText.substring(0, 25)}...' : userText,
+          messages: List.from(_messages),
+          updatedAt: DateTime.now()
+      );
+      _chatHistory.insert(0, newSession);
+    } else {
+      final index = _chatHistory.indexWhere((s) => s.id == _currentSessionId);
+      if (index != -1) {
+        _chatHistory[index].messages = List.from(_messages);
+        _chatHistory[index].updatedAt = DateTime.now();
+        final session = _chatHistory.removeAt(index);
+        _chatHistory.insert(0, session);
+      }
+    }
+    _saveChatHistory();
+  }
+
   Widget _buildFormattedText(String text, bool isUser) {
     final defaultStyle = TextStyle(color: isUser ? Colors.white : Colors.black87, fontSize: 15, height: 1.5);
-
     List<InlineSpan> spans = [];
-    // Tách dòng an toàn, bắt cả trường hợp AI trả về \r\n
     List<String> lines = text.split(RegExp(r'\r?\n'));
 
     for (int i = 0; i < lines.length; i++) {
@@ -2234,7 +2393,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
       FontWeight currentFontWeight = FontWeight.normal;
       Color? currentColor = defaultStyle.color;
 
-      // Xử lý Heading (Dấu # ở đầu dòng)
       if (line.trimLeft().startsWith('#')) {
         String trimmedLine = line.trimLeft();
         int hashCount = 0;
@@ -2243,17 +2401,15 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
         }
 
         line = trimmedLine.substring(hashCount).trimLeft();
-
-        // Cấu hình size chữ TĂNG MẠNH HƠN để dễ nhận diện
         currentFontWeight = FontWeight.bold;
         if (hashCount == 1) {
           currentFontSize = 24;
-          if (!isUser) currentColor = const Color(0xFF0054A6); // H1 cho AI có màu xanh
+          if (!isUser) currentColor = const Color(0xFF0054A6);
         } else if (hashCount == 2) {
           currentFontSize = 20;
-          if (!isUser) currentColor = const Color(0xFF0054A6); // H2
+          if (!isUser) currentColor = const Color(0xFF0054A6);
         } else {
-          currentFontSize = 18; // H3 trở lên
+          currentFontSize = 18;
         }
       }
 
@@ -2264,10 +2420,9 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
       );
       final boldStyle = lineStyle.copyWith(fontWeight: FontWeight.bold);
 
-      // Tách chuỗi dựa trên dấu ** để in đậm
       List<String> parts = line.split('**');
       for (int j = 0; j < parts.length; j++) {
-        if (parts[j].isEmpty) continue; // Bỏ qua chuỗi rỗng
+        if (parts[j].isEmpty) continue;
         if (j % 2 == 0) {
           spans.add(TextSpan(text: parts[j], style: lineStyle));
         } else {
@@ -2275,13 +2430,10 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
         }
       }
 
-      // Thêm dấu xuống dòng nếu không phải dòng cuối
       if (i < lines.length - 1) {
-        spans.add(TextSpan(text: '\n', style: lineStyle)); // Dùng lineStyle để khoảng cách dòng đều
+        spans.add(TextSpan(text: '\n', style: lineStyle));
       }
     }
-
-    // Sửa lỗi UI của RichText bằng cách gán style mặc định cho root TextSpan
     return RichText(text: TextSpan(style: defaultStyle, children: spans));
   }
 
@@ -2291,7 +2443,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
         Uri.parse('https://lightrag.trannhattan.io.vn/login'),
         headers: {'Content-Type': 'application/x-www-form-urlencoded'},
         body: {'username': 'admin', 'password': 'admin', 'grant_type': 'password'},
-      ).timeout(const Duration(seconds: 10));
+      ).timeout(const Duration(seconds: 30));
 
       if (response.statusCode == 200) {
         return jsonDecode(response.body)['access_token'];
@@ -2304,7 +2456,6 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
 
   void _sendMessage() async {
     if (_chatController.text.trim().isEmpty) return;
-
     final userText = _chatController.text;
 
     setState(() {
@@ -2312,6 +2463,380 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
       _chatController.clear();
       _isTyping = true;
     });
+
+    _updateCurrentSession(userText);
+
+    String queryToSend = userText;
+    if (_messages.length >= 3) {
+      String lastAI = _messages[1]['text'];
+      String lastUser = _messages[2]['text'];
+      queryToSend = "Lịch sử trò chuyện gần nhất:\nUser: $lastUser\nAI: $lastAI\n\nDựa vào ngữ cảnh trên, hãy trả lời câu hỏi hiện tại: $userText";
+    }
+
+    try {
+      String? token = await _getLightRagToken();
+      if (token == null) {
+        if (mounted) {
+          setState(() {
+            _isTyping = false;
+            _messages.insert(0, {"isUser": false, "text": "Lỗi: Không thể lấy token xác thực từ AI Server."});
+          });
+          _updateCurrentSession(userText);
+        }
+        return;
+      }
+
+      final response = await http.post(
+        Uri.parse('https://lightrag.trannhattan.io.vn/query'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({
+          "query": queryToSend,
+          "mode": "mix",
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        String botReply = "";
+        try {
+          final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+          if (decoded is Map) {
+            botReply = decoded['response']?.toString() ?? decoded['answer']?.toString() ?? decoded['data']?.toString() ?? decoded.toString();
+          } else {
+            botReply = decoded.toString();
+          }
+        } catch (e) {
+          botReply = utf8.decode(response.bodyBytes);
+        }
+
+        if (botReply.startsWith('"') && botReply.endsWith('"')) {
+          botReply = botReply.substring(1, botReply.length - 1).replaceAll(r'\n', '\n');
+        }
+
+        if (mounted) {
+          setState(() {
+            _isTyping = false;
+            _messages.insert(0, {"isUser": false, "text": botReply});
+          });
+          _updateCurrentSession(userText);
+        }
+      } else {
+        if (mounted) {
+          setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Lỗi máy chủ LightRAG: ${response.statusCode}"}); });
+          _updateCurrentSession(userText);
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Không thể kết nối đến máy chủ AI (Timeout/Lỗi Mạng)."}); });
+        _updateCurrentSession(userText);
+      }
+    }
+  }
+
+  Widget _buildEmptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            ShaderMask(
+              shaderCallback: (bounds) => const LinearGradient(
+                colors: [Color(0xFF4A00E0), Color(0xFF8E2DE2)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ).createShader(bounds),
+              child: const Text(
+                'Xin chào!',
+                style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Hôm nay tôi có thể giúp gì cho bạn?',
+              style: TextStyle(fontSize: 18, color: Colors.black87),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: Colors.white,
+      drawer: Drawer(
+        child: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: ElevatedButton.icon(
+                  onPressed: _createNewSession,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Đoạn chat mới'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.black87,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    alignment: Alignment.centerLeft,
+                  ),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                child: Text('Lịch sử hội thoại', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.black54)),
+              ),
+              Expanded(
+                child: _chatHistory.isEmpty
+                    ? const Padding(
+                  padding: EdgeInsets.all(16.0),
+                  child: Text('Chưa có hội thoại nào.', style: TextStyle(color: Colors.black45, fontStyle: FontStyle.italic)),
+                )
+                    : ListView.builder(
+                  itemCount: _chatHistory.length,
+                  itemBuilder: (context, index) {
+                    final session = _chatHistory[index];
+                    final isSelected = session.id == _currentSessionId;
+                    return ListTile(
+                      title: Text(
+                        session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal),
+                      ),
+                      selected: isSelected,
+                      selectedTileColor: Colors.black.withOpacity(0.05),
+                      onTap: () => _loadSession(session.id),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      appBar: AppBar(
+        backgroundColor: Colors.white,
+        elevation: 0.5,
+        leading: IconButton(
+          icon: const Icon(Icons.menu, color: Colors.black87),
+          onPressed: () => _scaffoldKey.currentState?.openDrawer(),
+        ),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: const [
+            Icon(Icons.dashboard_customize, color: Colors.black87, size: 20),
+            SizedBox(width: 8),
+            Text('AI Assistant', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold, fontSize: 16)),
+          ],
+        ),
+      ),
+      body: Column(
+        children: [
+          Expanded(
+            child: _messages.isEmpty
+                ? _buildEmptyState()
+                : ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.all(16),
+              itemCount: _messages.length,
+              itemBuilder: (context, index) {
+                final msg = _messages[index];
+                final isUser = msg["isUser"];
+
+                return Align(
+                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.85),
+                      decoration: BoxDecoration(
+                        color: isUser ? const Color(0xFFF4F4F4) : Colors.transparent,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: isUser
+                          ? Text(msg["text"], style: const TextStyle(fontSize: 15, color: Colors.black87))
+                          : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4.0, right: 12.0),
+                            child: Icon(Icons.auto_awesome, color: Color(0xFF8E2DE2), size: 20),
+                          ),
+                          Expanded(child: _buildFormattedText(msg["text"], isUser)),
+                        ],
+                      )
+                  ),
+                );
+              },
+            ),
+          ),
+          if (_isTyping)
+            const Padding(
+              padding: EdgeInsets.only(left: 48, bottom: 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF8E2DE2))),
+              ),
+            ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            decoration: const BoxDecoration(color: Colors.white),
+            child: SafeArea(
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.black12),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _chatController,
+                        maxLines: 4,
+                        minLines: 1,
+                        decoration: const InputDecoration(
+                          hintText: 'Nhắn tin cho AI...',
+                          hintStyle: TextStyle(color: Colors.black38),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                          border: InputBorder.none,
+                        ),
+                        onSubmitted: (_) => _sendMessage(),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: CircleAvatar(
+                        backgroundColor: Colors.black45,
+                        radius: 18,
+                        child: IconButton(
+                            icon: const Icon(Icons.arrow_upward, color: Colors.white, size: 18),
+                            onPressed: _sendMessage
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        ],
+      ),
+    );
+  }
+}
+
+// ==========================================
+// 8. MÀN HÌNH CHATBOT (DÀNH CHO KHÁCH CHƯA ĐĂNG NHẬP)
+// ==========================================
+class ChatbotGuestScreen extends StatefulWidget {
+  const ChatbotGuestScreen({super.key});
+
+  @override
+  State<ChatbotGuestScreen> createState() => _ChatbotGuestScreenState();
+}
+
+class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
+  final TextEditingController _chatController = TextEditingController();
+  List<Map<String, dynamic>> _messages = [];
+  bool _isTyping = false;
+
+  Widget _buildFormattedText(String text, bool isUser) {
+    final defaultStyle = TextStyle(color: isUser ? Colors.white : Colors.black87, fontSize: 15, height: 1.5);
+    List<InlineSpan> spans = [];
+    List<String> lines = text.split(RegExp(r'\r?\n'));
+
+    for (int i = 0; i < lines.length; i++) {
+      String line = lines[i];
+      double currentFontSize = defaultStyle.fontSize!;
+      FontWeight currentFontWeight = FontWeight.normal;
+      Color? currentColor = defaultStyle.color;
+
+      if (line.trimLeft().startsWith('#')) {
+        String trimmedLine = line.trimLeft();
+        int hashCount = 0;
+        while (hashCount < trimmedLine.length && trimmedLine[hashCount] == '#') {
+          hashCount++;
+        }
+
+        line = trimmedLine.substring(hashCount).trimLeft();
+        currentFontWeight = FontWeight.bold;
+        if (hashCount == 1) {
+          currentFontSize = 24;
+          if (!isUser) currentColor = const Color(0xFF0054A6);
+        } else if (hashCount == 2) {
+          currentFontSize = 20;
+          if (!isUser) currentColor = const Color(0xFF0054A6);
+        } else {
+          currentFontSize = 18;
+        }
+      }
+
+      final lineStyle = defaultStyle.copyWith(
+        fontSize: currentFontSize,
+        fontWeight: currentFontWeight,
+        color: currentColor,
+      );
+      final boldStyle = lineStyle.copyWith(fontWeight: FontWeight.bold);
+
+      List<String> parts = line.split('**');
+      for (int j = 0; j < parts.length; j++) {
+        if (parts[j].isEmpty) continue;
+        if (j % 2 == 0) {
+          spans.add(TextSpan(text: parts[j], style: lineStyle));
+        } else {
+          spans.add(TextSpan(text: parts[j], style: boldStyle));
+        }
+      }
+
+      if (i < lines.length - 1) {
+        spans.add(TextSpan(text: '\n', style: lineStyle));
+      }
+    }
+    return RichText(text: TextSpan(style: defaultStyle, children: spans));
+  }
+
+  Future<String?> _getLightRagToken() async {
+    try {
+      final response = await http.post(
+        Uri.parse('https://lightrag.trannhattan.io.vn/login'),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'username': 'admin', 'password': 'admin', 'grant_type': 'password'},
+      ).timeout(const Duration(seconds: 30));
+
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body)['access_token'];
+      }
+    } catch (e) {
+      print("Login LightRAG Error: $e");
+    }
+    return null;
+  }
+
+  void _sendMessage() async {
+    if (_chatController.text.trim().isEmpty) return;
+    final userText = _chatController.text;
+
+    setState(() {
+      _messages.insert(0, {"isUser": true, "text": userText});
+      _chatController.clear();
+      _isTyping = true;
+    });
+
+    String queryToSend = userText;
+    if (_messages.length >= 3) {
+      String lastAI = _messages[1]['text'];
+      String lastUser = _messages[2]['text'];
+      queryToSend = "Lịch sử trò chuyện gần nhất:\nUser: $lastUser\nAI: $lastAI\n\nDựa vào ngữ cảnh trên, hãy trả lời câu hỏi hiện tại: $userText";
+    }
 
     try {
       String? token = await _getLightRagToken();
@@ -2328,10 +2853,10 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
           'Authorization': 'Bearer $token',
         },
         body: jsonEncode({
-          "query": userText,
+          "query": queryToSend,
           "mode": "mix",
         }),
-      ).timeout(const Duration(seconds: 40));
+      ).timeout(const Duration(seconds: 60));
 
       if (response.statusCode == 200) {
         String botReply = "";
@@ -2357,34 +2882,93 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
           });
         }
       } else {
-        if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Lỗi máy chủ LightRAG: ${response.statusCode}\n${response.body}"}); });
+        if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Lỗi máy chủ LightRAG: ${response.statusCode}"}); });
       }
     } catch (e) {
       if (mounted) setState(() { _isTyping = false; _messages.insert(0, {"isUser": false, "text": "Không thể kết nối đến máy chủ AI (Timeout/Lỗi Mạng)."}); });
     }
   }
 
+  Widget _buildEmptyState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            ShaderMask(
+              shaderCallback: (bounds) => const LinearGradient(
+                colors: [Color(0xFF4A00E0), Color(0xFF8E2DE2)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ).createShader(bounds),
+              child: const Text(
+                'Xin chào!',
+                style: TextStyle(fontSize: 42, fontWeight: FontWeight.bold, color: Colors.white),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Hôm nay tôi có thể giúp gì cho bạn?',
+              style: TextStyle(fontSize: 18, color: Colors.black87),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                  color: Colors.orange.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.orange.withOpacity(0.5))
+              ),
+              child: const Text(
+                'Bạn đang dùng với tư cách khách. Đăng nhập để lưu lịch sử hội thoại.',
+                style: TextStyle(fontSize: 13, color: Colors.deepOrange),
+                textAlign: TextAlign.center,
+              ),
+            )
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF4F6F9),
+      backgroundColor: Colors.white,
       appBar: AppBar(
         backgroundColor: Colors.white,
-        elevation: 1,
-        iconTheme: const IconThemeData(color: Color(0xFF0054A6)),
+        elevation: 0.5,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: const [
-            Icon(Icons.auto_awesome, color: Color(0xFF0054A6)),
+            Icon(Icons.dashboard_customize, color: Colors.black87, size: 20),
             SizedBox(width: 8),
-            Text('AI Advisor', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold, fontSize: 18)),
+            Text('AI Assistant', style: TextStyle(color: Colors.black87, fontWeight: FontWeight.bold, fontSize: 16)),
           ],
         ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 10.0),
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen())),
+              icon: const Icon(Icons.login, size: 16, color: Colors.black87),
+              label: const Text('Đăng nhập', style: TextStyle(color: Colors.black87)),
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Colors.black26),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ),
+        ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: ListView.builder(
+            child: _messages.isEmpty
+                ? _buildEmptyState()
+                : ListView.builder(
               reverse: true,
               padding: const EdgeInsets.all(16),
               itemCount: _messages.length,
@@ -2395,21 +2979,25 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
                 return Align(
                   alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
                   child: Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-                    decoration: BoxDecoration(
-                      color: isUser ? const Color(0xFF0054A6) : Colors.white,
-                      border: isUser ? null : Border.all(color: Colors.black12),
-                      borderRadius: BorderRadius.only(
-                        topLeft: const Radius.circular(16),
-                        topRight: const Radius.circular(16),
-                        bottomLeft: isUser ? const Radius.circular(16) : const Radius.circular(4),
-                        bottomRight: isUser ? const Radius.circular(4) : const Radius.circular(16),
+                      margin: const EdgeInsets.only(bottom: 16),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.85),
+                      decoration: BoxDecoration(
+                        color: isUser ? const Color(0xFFF4F4F4) : Colors.transparent,
+                        borderRadius: BorderRadius.circular(16),
                       ),
-                    ),
-                    // SỬ DỤNG HÀM VỪA TẠO THAY VÌ TEXT() BÌNH THƯỜNG
-                    child: _buildFormattedText(msg["text"], isUser),
+                      child: isUser
+                          ? Text(msg["text"], style: const TextStyle(fontSize: 15, color: Colors.black87))
+                          : Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4.0, right: 12.0),
+                            child: Icon(Icons.auto_awesome, color: Color(0xFF8E2DE2), size: 20),
+                          ),
+                          Expanded(child: _buildFormattedText(msg["text"], isUser)),
+                        ],
+                      )
                   ),
                 );
               },
@@ -2417,40 +3005,50 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
           ),
           if (_isTyping)
             const Padding(
-              padding: EdgeInsets.only(left: 20, bottom: 12),
+              padding: EdgeInsets.only(left: 48, bottom: 12),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5, color: Color(0xFF0054A6))),
+                child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF8E2DE2))),
               ),
             ),
           Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, -2))],
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            decoration: const BoxDecoration(color: Colors.white),
             child: SafeArea(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _chatController,
-                      decoration: InputDecoration(
-                        hintText: 'Nhập câu hỏi...',
-                        filled: true,
-                        fillColor: const Color(0xFFF4F6F9),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(20), borderSide: BorderSide.none),
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border.all(color: Colors.black12),
+                  borderRadius: BorderRadius.circular(24),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _chatController,
+                        maxLines: 4,
+                        minLines: 1,
+                        decoration: const InputDecoration(
+                          hintText: 'Nhắn tin cho AI...',
+                          hintStyle: TextStyle(color: Colors.black38),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                          border: InputBorder.none,
+                        ),
+                        onSubmitted: (_) => _sendMessage(),
                       ),
-                      onSubmitted: (_) => _sendMessage(),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  CircleAvatar(
-                    backgroundColor: const Color(0xFF0054A6),
-                    child: IconButton(icon: const Icon(Icons.send, color: Colors.white), onPressed: _sendMessage),
-                  ),
-                ],
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: CircleAvatar(
+                        backgroundColor: Colors.black45,
+                        radius: 18,
+                        child: IconButton(
+                            icon: const Icon(Icons.arrow_upward, color: Colors.white, size: 18),
+                            onPressed: _sendMessage
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           )
@@ -2460,7 +3058,7 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
   }
 }
 
-// 8. Notification Screen
+// 9. Notification Screen
 class NotificationScreen extends StatefulWidget {
   const NotificationScreen({super.key});
   @override
@@ -2580,7 +3178,7 @@ class _NotificationScreenState extends State<NotificationScreen> {
   }
 }
 
-// 9. Personal Info Screen MỚI
+// 10. Personal Info Screen
 class PersonalInfoScreen extends StatefulWidget {
   const PersonalInfoScreen({super.key});
 
