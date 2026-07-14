@@ -7,9 +7,13 @@ import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  await dotenv.load(fileName: ".env");
+
   runApp(
     MultiProvider(
       providers: [
@@ -76,8 +80,9 @@ class AcademicAdvisorApp extends StatelessWidget {
 }
 
 class ApiConfig {
-  static const String baseUrl = 'https://academic-advisor-backend-j2w8.onrender.com/api/v1';
-  static const String agentApiUrl = 'https://hedging-broiling-handmade.ngrok-free.dev';
+  // Thêm '??' để gán giá trị dự phòng nếu quên cấu hình file .env
+  static String get baseUrl => dotenv.env['API_BASE_URL'] ?? 'https://academic-advisor-backend-j2w8.onrender.com/api/v1';
+  static String get agentApiUrl => dotenv.env['AGENT_API_URL'] ?? 'https://hedging-broiling-handmade.ngrok-free.dev';
 }
 
 class Student {
@@ -122,13 +127,15 @@ class Student {
 class SessionInfo {
   final String sessionId;
   final String title;
+  final bool pinned;
 
-  SessionInfo({required this.sessionId, required this.title});
+  SessionInfo({required this.sessionId, required this.title, this.pinned = false});
 
   factory SessionInfo.fromJson(Map<String, dynamic> json) {
     return SessionInfo(
       sessionId: json['session_id'] ?? '',
       title: json['title'] ?? 'Đoạn chat',
+      pinned: json['pinned'] ?? false,
     );
   }
 }
@@ -467,17 +474,18 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 }
 
-// Chuyển figmaTextField thành StatefulWidget để quản lý trạng thái bật/tắt con mắt
 class FigmaTextField extends StatefulWidget {
   final String label;
   final TextEditingController controller;
   final bool isPassword;
+  final bool isDark;
 
   const FigmaTextField({
     super.key,
     required this.label,
     required this.controller,
     this.isPassword = false,
+    this.isDark = false,
   });
 
   @override
@@ -498,21 +506,23 @@ class _FigmaTextFieldState extends State<FigmaTextField> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(widget.label, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.black)),
+        Text(widget.label, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: widget.isDark ? Colors.white : Colors.black87)),
         const SizedBox(height: 8),
         SizedBox(
           height: 48,
           child: TextField(
             controller: widget.controller,
             obscureText: _obscureText,
-            style: const TextStyle(color: Colors.black87),
+            style: TextStyle(color: widget.isDark ? Colors.white : Colors.black87),
             decoration: InputDecoration(
               hintText: 'Enter input',
-              hintStyle: const TextStyle(color: Colors.black38, fontSize: 14),
+              hintStyle: TextStyle(color: widget.isDark ? Colors.white38 : Colors.black38, fontSize: 14),
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.black26)),
-              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Colors.black26)),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: widget.isDark ? Colors.white24 : Colors.black26)),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: widget.isDark ? Colors.white24 : Colors.black26)),
               focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFF00A2FF), width: 1.5)),
+              fillColor: widget.isDark ? const Color(0xFF1E1E1E) : Colors.white,
+              filled: true,
               suffixIcon: widget.isPassword
                   ? IconButton(
                 icon: Icon(
@@ -567,9 +577,16 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = Provider.of<AuthProvider>(context);
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isDark = themeProvider.isDarkMode;
+
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(backgroundColor: Colors.white, elevation: 0, iconTheme: const IconThemeData(color: Colors.black)),
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      appBar: AppBar(
+          backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+          elevation: 0,
+          iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black)
+      ),
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -579,11 +596,11 @@ class _LoginScreenState extends State<LoginScreen> {
               children: [
                 const Icon(Icons.school, color: Color(0xFF00A2FF), size: 60),
                 const SizedBox(height: 24),
-                const Text('Login', style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.black87)),
+                Text('Login', style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: isDark ? Colors.white : Colors.black87)),
                 const SizedBox(height: 40),
-                FigmaTextField(label: 'Email', controller: _emailController),
+                FigmaTextField(label: 'Email', controller: _emailController, isDark: isDark),
                 const SizedBox(height: 20),
-                FigmaTextField(label: 'Password', controller: _passwordController, isPassword: true),
+                FigmaTextField(label: 'Password', controller: _passwordController, isPassword: true, isDark: isDark),
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -593,6 +610,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       child: Checkbox(
                         value: _rememberMe,
                         activeColor: const Color(0xFF00A2FF),
+                        side: BorderSide(color: isDark ? Colors.white54 : Colors.black54),
                         onChanged: (val) {
                           setState(() {
                             _rememberMe = val ?? false;
@@ -601,7 +619,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    const Text('Remember me', style: TextStyle(fontSize: 14, color: Colors.black87)),
+                    Text('Remember me', style: TextStyle(fontSize: 14, color: isDark ? Colors.white70 : Colors.black87)),
                     const Spacer(),
                     GestureDetector(
                       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ForgotPasswordScreen())),
@@ -616,7 +634,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: 24),
                 GestureDetector(
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RegisterScreen())),
-                  child: RichText(text: const TextSpan(text: 'Don\'t you have an account? ', style: TextStyle(fontSize: 14, color: Colors.black54), children: [TextSpan(text: 'Register', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF00A2FF)))])),
+                  child: RichText(text: TextSpan(text: 'Don\'t you have an account? ', style: TextStyle(fontSize: 14, color: isDark ? Colors.white54 : Colors.black54), children: const [TextSpan(text: 'Register', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF00A2FF)))])),
                 ),
               ],
             ),
@@ -667,26 +685,33 @@ class _RegisterScreenState extends State<RegisterScreen> {
   @override
   Widget build(BuildContext context) {
     final auth = Provider.of<AuthProvider>(context);
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isDark = themeProvider.isDarkMode;
+
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(backgroundColor: Colors.white, elevation: 0, iconTheme: const IconThemeData(color: Colors.black)),
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      appBar: AppBar(
+          backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+          elevation: 0,
+          iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black)
+      ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 32.0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const Text('Sign up', style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.black87)),
+              Text('Sign up', style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: isDark ? Colors.white : Colors.black87)),
               const SizedBox(height: 40),
-              FigmaTextField(label: 'Full Name', controller: _fullNameController),
+              FigmaTextField(label: 'Full Name', controller: _fullNameController, isDark: isDark),
               const SizedBox(height: 20),
-              FigmaTextField(label: 'Student Code', controller: _studentCodeController),
+              FigmaTextField(label: 'Student Code', controller: _studentCodeController, isDark: isDark),
               const SizedBox(height: 20),
-              FigmaTextField(label: 'Email', controller: _emailController),
+              FigmaTextField(label: 'Email', controller: _emailController, isDark: isDark),
               const SizedBox(height: 20),
-              FigmaTextField(label: 'Password', controller: _passwordController, isPassword: true),
+              FigmaTextField(label: 'Password', controller: _passwordController, isPassword: true, isDark: isDark),
               const SizedBox(height: 20),
-              FigmaTextField(label: 'Confirm Password', controller: _confirmPasswordController, isPassword: true),
+              FigmaTextField(label: 'Confirm Password', controller: _confirmPasswordController, isPassword: true, isDark: isDark),
               const SizedBox(height: 40),
               auth.isLoading
                   ? const CircularProgressIndicator(color: Color(0xFF00A2FF))
@@ -694,7 +719,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               const SizedBox(height: 24),
               GestureDetector(
                 onTap: () => Navigator.pop(context),
-                child: RichText(text: const TextSpan(text: 'Already have an account? ', style: TextStyle(fontSize: 14, color: Colors.black54), children: [TextSpan(text: 'Login', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF00A2FF)))])),
+                child: RichText(text: TextSpan(text: 'Already have an account? ', style: TextStyle(fontSize: 14, color: isDark ? Colors.white54 : Colors.black54), children: const [TextSpan(text: 'Login', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF00A2FF)))])),
               ),
             ],
           ),
@@ -742,17 +767,24 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isDark = themeProvider.isDarkMode;
+
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(backgroundColor: Colors.white, elevation: 0, iconTheme: const IconThemeData(color: Colors.black)),
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      appBar: AppBar(
+          backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+          elevation: 0,
+          iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black)
+      ),
       body: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32.0),
         child: Column(
           children: [
             const SizedBox(height: 40),
-            const Text('Forgot Password', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.black87)),
+            Text('Forgot Password', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: isDark ? Colors.white : Colors.black87)),
             const SizedBox(height: 40),
-            FigmaTextField(label: 'Email Address', controller: _emailController),
+            FigmaTextField(label: 'Email Address', controller: _emailController, isDark: isDark),
             const SizedBox(height: 30),
             _isLoading
                 ? const CircularProgressIndicator()
@@ -804,19 +836,26 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final themeProvider = Provider.of<ThemeProvider>(context);
+    final isDark = themeProvider.isDarkMode;
+
     return Scaffold(
-      backgroundColor: Colors.white,
-      appBar: AppBar(backgroundColor: Colors.white, elevation: 0, iconTheme: const IconThemeData(color: Colors.black)),
+      backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+      appBar: AppBar(
+          backgroundColor: isDark ? const Color(0xFF121212) : Colors.white,
+          elevation: 0,
+          iconTheme: IconThemeData(color: isDark ? Colors.white : Colors.black)
+      ),
       body: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 32.0),
         child: Column(
           children: [
             const SizedBox(height: 40),
-            const Text('Reset Password', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.black87)),
+            Text('Reset Password', style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: isDark ? Colors.white : Colors.black87)),
             const SizedBox(height: 40),
-            FigmaTextField(label: 'Token', controller: _tokenController),
+            FigmaTextField(label: 'Token', controller: _tokenController, isDark: isDark),
             const SizedBox(height: 20),
-            FigmaTextField(label: 'New Password', controller: _newPasswordController, isPassword: true),
+            FigmaTextField(label: 'New Password', controller: _newPasswordController, isPassword: true, isDark: isDark),
             const SizedBox(height: 30),
             _isLoading
                 ? const CircularProgressIndicator()
@@ -872,13 +911,97 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
         final List<dynamic> sessionList = decoded['sessions'] ?? [];
         if (mounted) {
           setState(() {
-            _sessions = sessionList.map((e) => SessionInfo.fromJson(e)).toList();
+            var allSessions = sessionList.map((e) => SessionInfo.fromJson(e)).toList();
+            // FIX: Dùng mảng tách để không làm xáo trộn thứ tự thời gian trả về từ Backend
+            var pinnedSessions = allSessions.where((s) => s.pinned).toList();
+            var unpinnedSessions = allSessions.where((s) => !s.pinned).toList();
+            _sessions = [...pinnedSessions, ...unpinnedSessions];
           });
         }
       }
     } catch (e) {
       print("Lỗi load sessions: $e");
     }
+  }
+
+  Future<void> _updateSession(String sessionId, {String? title, bool? pinned}) async {
+    final auth = Provider.of<AuthProvider>(context, listen: false);
+    if (!auth.isAuthenticated || auth.token == null) return;
+
+    // Cập nhật giao diện lập tức (Optimistic Update) cho mượt
+    setState(() {
+      final index = _sessions.indexWhere((s) => s.sessionId == sessionId);
+      if (index != -1) {
+        final current = _sessions[index];
+        _sessions[index] = SessionInfo(
+          sessionId: current.sessionId,
+          title: title ?? current.title,
+          pinned: pinned ?? current.pinned,
+        );
+        // FIX: Tách mảng để bảo toàn tính sắp xếp khi người dùng bấm Ghim/Bỏ ghim
+        var pinnedSessions = _sessions.where((s) => s.pinned).toList();
+        var unpinnedSessions = _sessions.where((s) => !s.pinned).toList();
+        _sessions = [...pinnedSessions, ...unpinnedSessions];
+      }
+    });
+
+    Map<String, dynamic> body = {};
+    if (title != null) body['title'] = title;
+    if (pinned != null) body['pinned'] = pinned;
+
+    try {
+      await http.patch(
+        Uri.parse('${ApiConfig.agentApiUrl}/sessions/$sessionId'),
+        headers: {
+          'Authorization': 'Bearer ${auth.token}',
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true'
+        },
+        body: jsonEncode(body),
+      );
+    } catch (e) {
+      _loadSessions(); // Lỗi mạng thì tải lại bản gốc từ server
+    }
+  }
+
+  void _showRenameDialog(String sessionId, String currentTitle, bool isDark) {
+    TextEditingController controller = TextEditingController(text: currentTitle);
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+          title: Text('Đổi tên đoạn chat', style: TextStyle(color: isDark ? Colors.white : Colors.black)),
+          content: TextField(
+            controller: controller,
+            style: TextStyle(color: isDark ? Colors.white : Colors.black),
+            decoration: InputDecoration(
+              hintText: 'Nhập tên mới...',
+              hintStyle: TextStyle(color: isDark ? Colors.white38 : Colors.black38),
+              enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: isDark ? Colors.white24 : Colors.black26)),
+              focusedBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF00A2FF))),
+            ),
+            autofocus: true,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                if (controller.text.trim().isNotEmpty && controller.text.trim() != currentTitle) {
+                  _updateSession(sessionId, title: controller.text.trim());
+                }
+                Navigator.pop(context);
+              },
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF00A2FF)),
+              child: const Text('Lưu'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _deleteSession(String sessionId) async {
@@ -942,13 +1065,17 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
             loadedMsgs.add({"isUser": true, "text": text});
           } else if (type == 'ai' || type == 'bot' || type == 'assistant') {
             List<String> suggestions = [];
-            final RegExp regex = RegExp(r'<!--SUGGESTIONS:(.*?)-->');
+            // FIX: Thêm dotAll: true và \s* để đọc xuyên dòng bị gãy
+            final RegExp regex = RegExp(r'<!--\s*SUGGESTIONS:\s*(.*?)\s*-->', dotAll: true);
             final match = regex.firstMatch(text);
             if (match != null) {
               try {
                 suggestions = (jsonDecode(match.group(1)!) as List).map((e) => e.toString()).toList();
                 text = text.replaceAll(match.group(0)!, '').trim();
-              } catch (_) {}
+              } catch (e) {
+                // Đổi catch (_) thành catch (e)
+                print("Lỗi parse suggestion history: $e");
+              }
             }
             loadedMsgs.add({"isUser": false, "text": text, "suggestions": suggestions});
           }
@@ -1047,7 +1174,8 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
           }
 
           List<String> suggestions = [];
-          final RegExp regex = RegExp(r'<!--SUGGESTIONS:(.*?)-->');
+          // FIX: Thêm dotAll: true và \s* để đọc xuyên dòng bị gãy
+          final RegExp regex = RegExp(r'<!--\s*SUGGESTIONS:\s*(.*?)\s*-->', dotAll: true);
           final match = regex.firstMatch(botReply);
           if (match != null) {
             try {
@@ -1061,6 +1189,20 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
               _isTyping = false;
               _messages.insert(0, {"isUser": false, "text": botReply, "suggestions": suggestions});
             });
+            // FALLBACK cho Khách: Tải lại session và gài ID cứng nếu bắt trượt
+            if (isFirstMessageOfNewSession) {
+              _loadSessions().then((_) {
+                if (mounted) {
+                  setState(() {
+                    if (_currentSessionId == null && _sessions.isNotEmpty) {
+                      // FIX: Tránh bốc nhầm đoạn chat Ghim, ta lấy đoạn chat Không Ghim trên cùng (mới nhất)
+                      var unpinned = _sessions.where((s) => !s.pinned).toList();
+                      _currentSessionId = unpinned.isNotEmpty ? unpinned.first.sessionId : _sessions.first.sessionId;
+                    }
+                  });
+                }
+              });
+            }
           }
         } else if (response.statusCode == 422) {
           final errorBody = utf8.decode(response.bodyBytes);
@@ -1108,7 +1250,7 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
                     chunkData += (json['response'] ?? json['content'] ?? json['text'] ?? rawData).toString();
 
                     if (_currentSessionId == null && json['session_id'] != null) {
-                      _currentSessionId = json['session_id'].toString();
+                      setState(() { _currentSessionId = json['session_id'].toString(); });
                     }
                   } catch (_) {
                     chunkData += rawData;
@@ -1121,7 +1263,7 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
                 chunkData = (json['response'] ?? json['content'] ?? json['text'] ?? data).toString();
 
                 if (_currentSessionId == null && json['session_id'] != null) {
-                  _currentSessionId = json['session_id'].toString();
+                  setState(() { _currentSessionId = json['session_id'].toString(); });
                 }
               } catch (_) {
                 chunkData = data;
@@ -1141,7 +1283,8 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
                 setState(() {
                   String updatedText = _messages[0]['text'] + chunkData;
 
-                  final RegExp regex = RegExp(r'<!--SUGGESTIONS:(.*?)-->');
+                  // FIX: Thêm dotAll: true và \s* để đọc xuyên dòng bị gãy
+                  final RegExp regex = RegExp(r'<!--\s*SUGGESTIONS:\s*(.*?)\s*-->', dotAll: true);
                   final match = regex.firstMatch(updatedText);
 
                   if (match != null) {
@@ -1159,8 +1302,14 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
             }
           }, onDone: () {
             if (isFirstMessageOfNewSession && mounted) {
-              Future.delayed(const Duration(seconds: 2), () {
-                _loadSessions();
+              Future.delayed(const Duration(seconds: 2), () async {
+                await _loadSessions();
+                if (_currentSessionId == null && _sessions.isNotEmpty && mounted) {
+                  setState(() {
+                    var unpinned = _sessions.where((s) => !s.pinned).toList();
+                    _currentSessionId = unpinned.isNotEmpty ? unpinned.first.sessionId : _sessions.first.sessionId;
+                  });
+                }
               });
             }
           }, onError: (e) {
@@ -1388,7 +1537,7 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
                   final session = _sessions[index];
                   final isSelected = _currentSessionId == session.sessionId;
                   return ListTile(
-                    leading: Icon(Icons.chat_bubble_outline, size: 20, color: isSelected ? const Color(0xFF00A2FF) : (isDark ? Colors.white70 : Colors.black87)),
+                    leading: Icon(session.pinned ? Icons.push_pin : Icons.chat_bubble_outline, size: 20, color: isSelected ? const Color(0xFF00A2FF) : (isDark ? Colors.white70 : Colors.black87)),
                     title: Text(session.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(
                       color: isSelected ? const Color(0xFF00A2FF) : (isDark ? Colors.white70 : Colors.black87),
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -1396,9 +1545,50 @@ class _ChatbotGuestScreenState extends State<ChatbotGuestScreen> {
                     selected: isSelected,
                     selectedTileColor: isDark ? Colors.white10 : Colors.blue.withOpacity(0.05),
                     onTap: () => _loadHistory(session.sessionId),
-                    trailing: IconButton(
-                      icon: Icon(Icons.delete_outline, size: 18, color: Colors.redAccent.withOpacity(0.7)),
-                      onPressed: () => _deleteSession(session.sessionId),
+                    trailing: PopupMenuButton<String>(
+                      icon: Icon(Icons.more_vert, size: 20, color: isDark ? Colors.white54 : Colors.black54),
+                      onSelected: (value) {
+                        if (value == 'pin') {
+                          _updateSession(session.sessionId, pinned: !session.pinned);
+                        } else if (value == 'rename') {
+                          _showRenameDialog(session.sessionId, session.title, isDark);
+                        } else if (value == 'delete') {
+                          _deleteSession(session.sessionId);
+                        }
+                      },
+                      color: isDark ? const Color(0xFF2C2C2C) : Colors.white,
+                      itemBuilder: (context) => [
+                        PopupMenuItem(
+                          value: 'pin',
+                          child: Row(
+                            children: [
+                              Icon(session.pinned ? Icons.push_pin_outlined : Icons.push_pin, size: 18, color: isDark ? Colors.white70 : Colors.black87),
+                              const SizedBox(width: 8),
+                              Text(session.pinned ? 'Bỏ ghim' : 'Ghim', style: TextStyle(color: isDark ? Colors.white : Colors.black87)),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'rename',
+                          child: Row(
+                            children: [
+                              Icon(Icons.edit_outlined, size: 18, color: isDark ? Colors.white70 : Colors.black87),
+                              const SizedBox(width: 8),
+                              Text('Đổi tên', style: TextStyle(color: isDark ? Colors.white : Colors.black87)),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Row(
+                            children: [
+                              Icon(Icons.delete_outline, size: 18, color: Colors.redAccent),
+                              SizedBox(width: 8),
+                              Text('Xoá', style: TextStyle(color: Colors.redAccent)),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   );
                 },
